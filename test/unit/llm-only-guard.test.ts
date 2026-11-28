@@ -461,3 +461,19 @@ test('collection search passes the guard and classifier instructions permit read
   );
   expect(chat.mock.calls[0][0][0].content).not.toContain('store/change/search');
 });
+
+test('facts to remember in the conversation pass the guard; saving to a collection stays an action', async () => {
+  const { guarded, agent, chat } = setup('{"action":false,"language":"en"}');
+  await guarded.process('Remember: the code word is CRANE-47.');
+  expect(agent.process).toHaveBeenCalledWith(
+    'Remember: the code word is CRANE-47.',
+    undefined,
+  );
+  const instructions = chat.mock.calls[0][0][0].content;
+  expect(instructions).toContain(
+    'Telling you facts to remember, note or keep for later in this conversation is not an action',
+  );
+  expect(instructions).toContain(
+    'only an explicit request to save them in a collection is',
+  );
+});

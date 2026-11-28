@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Fixed
+
+- LLM-only sessions no longer refuse a request to remember facts for later in the conversation; the conversation keeps them, and only an explicit request to save them in a collection is treated as an action.
+
 ## [12.3.0] - 2026-11-28
 
 ### Added
