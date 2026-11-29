@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Security
 
-- SAP server certificates are verified again: the hub no longer sets `TLS_REJECT_UNAUTHORIZED=0` for every ADT connection at start. A development system with a self-signed certificate opts out with that variable in its own environment.
+- Direct SAP connections (`x-sap-url`) verify the server certificate again: the hub no longer sets `TLS_REJECT_UNAUTHORIZED=0` at start. Destination connections were not affected; the SAP Cloud SDK verifies them by the destination's own trust settings. A development system with a self-signed certificate reached by URL opts out with that variable in its own environment.
 
 ### Fixed
 
