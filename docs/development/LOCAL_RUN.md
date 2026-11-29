@@ -200,6 +200,10 @@ unreachable at init); once it is ready, it changes nothing.
   [Chat without SAP](#chat-without-sap-llm-only)).
 - **A small model does not call tools** — see the note below; drop to a
   smaller model only after confirming tool calling works with `qwen2.5:14b`.
+- **`self-signed certificate` / `unable to verify the first certificate` on
+  an SAP call** — the hub verifies SAP server certificates. For a development
+  system with a self-signed certificate, set `TLS_REJECT_UNAUTHORIZED=0` in
+  your local environment; never on a deployment.
 
 ## A development setup, not production
 

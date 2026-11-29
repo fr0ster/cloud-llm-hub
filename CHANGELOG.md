@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Security
+
+- SAP server certificates are verified again: the hub no longer sets `TLS_REJECT_UNAUTHORIZED=0` for every ADT connection at start. A development system with a self-signed certificate opts out with that variable in its own environment.
+
 ### Fixed
 
 - LLM-only sessions no longer refuse a request to remember facts for later in the conversation; the conversation keeps them, and only an explicit request to save them in a collection is treated as an action.
