@@ -4,6 +4,49 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Fixed
+
+- LLM-only sessions no longer refuse a request to remember facts for later in the conversation; the conversation keeps them, and only an explicit request to save them in a collection is treated as an action.
+
+## [12.3.0] - 2026-11-28
+
+### Added
+
+- Deployment-wide reasoning effort and optional per-role overrides via `LLM_AGENT_REASONING_EFFORT` and the role-specific environment variables (#247).
+
+### Fixed
+
+- OpenAI reasoning models on SAP AI Core can use tools through the Responses API after the llm-agent upgrade to 35.7.0; opaque provider reasoning stays out of dialogue state, logs and context capture (#247).
+- Sampling parameters reach every model as configured; a SAP AI Core deployment that rejects one is remembered and served without it, and llm-agent session logs no longer carry opaque provider reasoning (llm-agent-libs 38.3.1, openai-llm 30.16.1, sap-aicore-llm 31.3.1, llm-agent-server-libs 34.4.1).
+
+### Changed
+
+- CI cancels superseded runs of a pull request (#246).
+
+## [12.2.1] - 2026-11-27
+
+### Fixed
+
+- Chat history and other HANA-backed RAG reads work on HANA Cloud: `@mcp-abap-adt/hana-vector-rag` 33.0.4 uses `JSON_VALUE ... RETURNING DECIMAL` instead of the rejected `RETURNING DOUBLE` and plain DDL instead of `IF [NOT] EXISTS` (#244).
+
+## [12.2.0] - 2026-11-27
+
+### Added
+
+- The raw MCP endpoint serves the abapGit tools of `@mcp-abap-adt/lib` 24.2: reads for `MCP_Reader`, link, pull, push, unlink and branch switch for `MCP_Developer` (`GetAbapGitBranchInfo` also needs `MCP_Developer`, it links the repository temporarily). Git credentials come per request in the `x-abapgit-remote`, `x-abapgit-user` and `x-abapgit-token` headers, are bound to that remote and masked in logs. The agent channel does not serve abapGit (#242).
+
+### Changed
+
+- Upgrade `@mcp-abap-adt/lib` to 24.2.1: read tools answer terse (TSV) by default and take `detail`; `HandlerUnlock` is now `HandlerLock` with `action: unlock`. The hub's tool texts, intents and dump parsing follow the new answers. The tool embedding bundle is rebuilt by `tools/deploy.sh` for the deployment's embedder (#242).
+- Upgrade `@mcp-abap-adt/anthropic-llm` and `@mcp-abap-adt/sap-aicore-llm` to 31.2.1 (#242).
+- The SAP connection honours the `stateless`, `noLog` and `noResend` request options (#242).
+- SAP Cloud SDK HTTP request header dumps are disabled even when SDK debug logging is enabled (#242).
+
+### Fixed
+
+- Anthropic models on SAP AI Core (Bedrock) report their input tokens; a later zero no longer overwrites them (`@mcp-abap-adt/anthropic-llm` and `@mcp-abap-adt/sap-aicore-llm` 31.2.1) (#242).
+- The SAP AI Core embedder returns the provider's token usage, so the embedding migration and other callers report embedding tokens instead of "not reported" (#242).
+
 ## [12.1.1] - 2026-11-27
 
 ### Fixed
