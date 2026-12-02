@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Security
+
+- Direct SAP connections (`x-sap-url`) verify the server certificate again: the hub no longer sets `TLS_REJECT_UNAUTHORIZED=0` at start. Destination connections were not affected; the SAP Cloud SDK verifies them by the destination's own trust settings. A development system with a self-signed certificate reached by URL opts out with that variable in its own environment.
+
 ### Fixed
 
 - LLM-only sessions no longer refuse a request to remember facts for later in the conversation; the conversation keeps them, and only an explicit request to save them in a collection is treated as an action.

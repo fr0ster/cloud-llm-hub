@@ -200,6 +200,20 @@ unreachable at init); once it is ready, it changes nothing.
   [Chat without SAP](#chat-without-sap-llm-only)).
 - **A small model does not call tools** — see the note below; drop to a
   smaller model only after confirming tool calling works with `qwen2.5:14b`.
+- **`self-signed certificate` / `unable to verify the first certificate` on
+  an SAP call** — the hub verifies SAP server certificates. How to trust a
+  development system with a self-signed certificate depends on how the call
+  names the system:
+  - through a destination (the `destinations` variable here, the BTP
+    Destination service on a deployment): the SAP Cloud SDK decides, from the
+    destination itself — add its CA as a trust store, or, for a development
+    system only, trust all certificates on that destination: the BTP
+    property `TrustAll=true`, or `"isTrustingAllCertificates": true` on the
+    entry in the `destinations` variable (`"TrustAll": "true"` when the entry
+    uses the BTP property names, `URL` …). Environment variables do not
+    change it.
+  - by URL (`x-sap-url`): set `TLS_REJECT_UNAUTHORIZED=0` in your local
+    environment. Never on a deployment.
 
 ## A development setup, not production
 

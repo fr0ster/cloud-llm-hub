@@ -65,7 +65,8 @@ if (isLocal) {
 applyLoggingConfig();
 process.env.MCP_SKIP_AUTO_START = 'true';
 process.env.MCP_SKIP_ENV_LOAD = 'true';
-process.env.TLS_REJECT_UNAUTHORIZED = '0';
+// SAP server certificates are verified. Verification is turned off only by an
+// operator's own TLS_REJECT_UNAUTHORIZED=0 / NODE_TLS_REJECT_UNAUTHORIZED=0.
 
 /**
  * Session Storage Configuration
