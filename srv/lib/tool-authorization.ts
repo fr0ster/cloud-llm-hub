@@ -130,6 +130,7 @@ export function isReadOnlyTool(
       'CreateInclude',
       'UpdateInclude',
       'UpdateIncludeMetadata',
+      'UpdateSourcePart',
       'DeleteInclude',
       'ActivateInclude',
     ].includes(name)

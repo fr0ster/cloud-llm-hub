@@ -1,4 +1,4 @@
-﻿import { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
+import { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createConnection } from '../../srv/connections/connectionFactory';
@@ -33,6 +33,12 @@ it.each(['cloud', 'onprem'] as const)(
         await server.connect(serverTransport);
         await client.connect(clientTransport);
         const { tools } = await client.listTools();
+        expect(tools.some(({ name }) => name === 'UpdateSourcePart')).toBe(
+          role === 'MCP_Developer',
+        );
+        expect(tools.some(({ name }) => name === 'HandlerUpdatePartial')).toBe(
+          false,
+        );
         const git = tools
           .map(({ name }) => name)
           .filter((name) => name.includes('AbapGit'));

@@ -24,6 +24,7 @@ it.each([
   ['CreateTypeGroup', 'typeGroup'],
   ['GetObjectVersions', null],
   ['GetWhereUsed', null],
+  ['UpdateSourcePart', null],
   ['GetLocalTypes', 'class'],
   ['CreateCdsUnitTest', 'unitTest'],
   ['GetSqlQuery', null],

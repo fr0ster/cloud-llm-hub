@@ -13,7 +13,7 @@
     "@mcp-abap-adt/interfaces-adt-connection": "^5.3.1",
     "@mcp-abap-adt/interfaces-network": "^2.0.1",
     "@mcp-abap-adt/interfaces-utils": "^1.1.1",
-    "@mcp-abap-adt/lib": "^26.0.3",
+    "@mcp-abap-adt/lib": "^26.1.0",
     "@mcp-abap-adt/llm-agent": "^35.7.0",
     "@mcp-abap-adt/llm-agent-libs": "^38.3.1",
     "@mcp-abap-adt/llm-agent-mcp": "^30.10.8",

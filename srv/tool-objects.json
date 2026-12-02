@@ -248,6 +248,7 @@
     "UpdateProgramUnitTest": "unitTest",
     "UpdateServiceBinding": "service",
     "UpdateServiceDefinition": "serviceDefinition",
+    "UpdateSourcePart": null,
     "UpdateStructure": "structure",
     "UpdateTable": "table",
     "UpdateTableSettings": null,

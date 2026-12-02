@@ -4,7 +4,10 @@ import {
   ReadOnlyHandlersGroup,
 } from '@mcp-abap-adt/lib/handlers';
 import { readOnlyToolNames } from '@mcp-abap-adt/lib/tool-set';
-import { agentHandlerEntries } from '../../srv/agent-manager';
+import {
+  agentHandlerEntries,
+  getSharedCorpusDocs,
+} from '../../srv/agent-manager';
 import { AgentReadServer } from '../../srv/lib/agent-read-server';
 import { resolveExposition } from '../../srv/lib/exposition';
 import { LongSessionRegistry } from '../../srv/lib/long-session';
@@ -15,8 +18,14 @@ import {
   SessionReadBuffers,
   sessionReadBuffers,
 } from '../../srv/lib/session-read-buffers';
-import { assertToolAllowed } from '../../srv/lib/tool-authorization';
+import {
+  assertToolAllowed,
+  isReadOnlyTool,
+} from '../../srv/lib/tool-authorization';
+import { corpusByRole } from '../../srv/lib/tool-corpus';
 import { buildToolExpositionMap } from '../../srv/lib/tool-exposition-map';
+import { isWriteTool } from '../../srv/lib/write-guardrail';
+import { runWithReadOnlyTools } from '../../srv/request-session';
 
 describe('lib 26 embedding', () => {
   it('exposes upstream schemas for size, outlines, partial reads and required counts', () => {
@@ -64,6 +73,58 @@ describe('lib 26 embedding', () => {
       schema('GetTableContents').safeParse({ table_name: 'T000' }).success,
     ).toBe(false);
     expect(schema('GetClass').shape).toHaveProperty('envelope_handle');
+  });
+
+  it('exposes the partial-update schema with a required source hash and transport request support', () => {
+    const definition = agentHandlerEntries().find(
+      (entry) => entry.toolDefinition.name === 'UpdateSourcePart',
+    )?.toolDefinition;
+    if (!definition) throw new Error('Missing UpdateSourcePart');
+    const schema = definition.inputSchema;
+    const args = {
+      object_type: 'CLAS/OC',
+      object_name: 'ZCL_TEST',
+      include: '/sap/bc/adt/oo/classes/zcl_test/source/main',
+      edits: [
+        { relative_to: 'include', diff: '@@ -1,1 +1,1 @@\n-old\n+new\n' },
+      ],
+      transport_request: 'TESTK900001',
+    };
+    expect(schema.safeParse(args).success).toBe(false);
+    const parsed = schema.safeParse({ ...args, source_hash: 'source-hash' });
+    if (!parsed.success) throw parsed.error;
+    expect(parsed.data).toMatchObject({
+      source_hash: 'source-hash',
+      transport_request: args.transport_request,
+    });
+    expect(schema.shape).not.toHaveProperty('envelope_handle');
+    expect(definition.available_in).toEqual(['onprem', 'cloud']);
+  });
+
+  it('classifies partial updates as writes for the corpus, role, checker and write guard', () => {
+    const name = 'UpdateSourcePart';
+    const map = buildToolExpositionMap();
+    const reader = resolveExposition(['MCP_Reader']);
+    const developer = resolveExposition(['MCP_Developer']);
+    const roles = corpusByRole(getSharedCorpusDocs());
+    expect(roles.reader.some((doc) => doc.name === name)).toBe(false);
+    expect(roles.writer.filter((doc) => doc.name === name)).toEqual([
+      expect.objectContaining({ exposition: 'high', cached: true }),
+    ]);
+    expect(map.get(name)).toBe('high');
+    expect(isWriteTool(name)).toBe(true);
+    expect(isReadOnlyTool(name, { readOnlyHint: true })).toBe(false);
+    expect(() => assertToolAllowed(name, map.get(name), reader)).toThrow();
+    expect(() =>
+      assertToolAllowed(name, map.get(name), developer),
+    ).not.toThrow();
+    runWithReadOnlyTools(() => {
+      expect(() =>
+        assertToolAllowed(name, map.get(name), developer, {
+          readOnlyHint: true,
+        }),
+      ).toThrow('read-only');
+    });
   });
   it('isolates scopes by hub session, caller, destination and SAP user', () => {
     const buffers = new SessionReadBuffers();
@@ -219,6 +280,7 @@ describe('lib 26 embedding', () => {
       'UpdateTypeGroup',
       'DeleteTypeGroup',
       'ActivateTypeGroup',
+      'UpdateSourcePart',
     ]) {
       expect(rawNames.has(name)).toBe(false);
       expect(agentNames.has(name)).toBe(true);
