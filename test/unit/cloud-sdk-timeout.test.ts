@@ -8,14 +8,19 @@
  * executeHttpRequest, inside a critical section or out of it.
  */
 
+import { AdtRuntimeClient } from '@mcp-abap-adt/adt-clients';
 import type { AbapRequestOptions } from '@mcp-abap-adt/connection';
 import type { executeHttpRequest } from '@sap-cloud-sdk/http-client';
+import axios, { AxiosHeaders } from 'axios';
 
 const mockExec = jest.fn<
   ReturnType<typeof executeHttpRequest>,
   Parameters<typeof executeHttpRequest>
 >();
 jest.mock('@sap-cloud-sdk/http-client', () => ({
+  ...jest.requireActual<typeof import('@sap-cloud-sdk/http-client')>(
+    '@sap-cloud-sdk/http-client',
+  ),
   executeHttpRequest: (...args: Parameters<typeof executeHttpRequest>) =>
     mockExec(...args),
 }));
@@ -43,6 +48,76 @@ function lastOpts() {
 }
 
 beforeEach(() => jest.clearAllMocks());
+
+it.each(['MODIFY', 'MODIFY ENTITIES', 'A&B + 100%'])(
+  'encodes raw keyword documentation query %s once through the SDK',
+  async (query) => {
+    const sdk = jest.requireActual<typeof import('@sap-cloud-sdk/http-client')>(
+      '@sap-cloud-sdk/http-client',
+    );
+    const originalAdapter = axios.defaults.adapter;
+    const paths: string[] = [];
+    axios.defaults.adapter = async (config) => {
+      paths.push(axios.getUri(config));
+      return {
+        config,
+        data: '<html><title>Documentation</title></html>',
+        headers: new AxiosHeaders(),
+        status: 200,
+        statusText: 'OK',
+      };
+    };
+    mockExec.mockImplementationOnce((_destination, config, options) =>
+      sdk.executeHttpRequest(
+        {
+          url: 'http://sap.example.com:44300',
+          authentication: 'NoAuthentication',
+        },
+        config,
+        options,
+      ),
+    );
+    try {
+      const result = await new AdtRuntimeClient(makeConn())
+        .getKeywordDocumentation()
+        .query({ query });
+      expect(result.ok).toBe(true);
+      expect(paths).toEqual([
+        `http://sap.example.com:44300/sap/bc/adt/docu/abap/langu?query=${encodeURIComponent(query)}`,
+      ]);
+      expect(new URL(paths[0]).searchParams.get('query')).toBe(query);
+    } finally {
+      axios.defaults.adapter = originalAdapter;
+    }
+  },
+);
+
+it('admits a conditional read 304 without accepting other non-success statuses', async () => {
+  const connection = makeConn();
+  mockExec.mockResolvedValueOnce({
+    status: 304,
+    data: '',
+    headers: { etag: 'test-etag' },
+    request: {},
+  });
+  const response = await connection.makeAdtRequest({
+    url: '/sap/bc/adt/oo/classes/zcl_test/source/main',
+    method: 'GET',
+    timeout: 0,
+    headers: { 'If-None-Match': 'test-etag' },
+    admitNotModified: true,
+  });
+  expect(response.status).toBe(304);
+  const config = mockExec.mock.calls[0][1];
+  expect(config?.headers).toMatchObject({ 'If-None-Match': 'test-etag' });
+  const validate = config?.validateStatus;
+  if (!validate) throw new Error('Missing conditional-read status admission');
+  expect(validate(200)).toBe(true);
+  expect(validate(304)).toBe(true);
+  expect(validate(302)).toBe(false);
+  expect(validate(404)).toBe(false);
+  expect(mockExec).toHaveBeenCalledTimes(1);
+});
 
 it('sends a credential-bearing ADT request once, stateless and without logging its failure', async () => {
   const connection = makeConn();

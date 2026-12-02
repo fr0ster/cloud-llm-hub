@@ -1,6 +1,7 @@
 import { bearerToken } from './lib/principal';
 import {
   bindSystemIdentity,
+  connectionSapIdentity,
   warmSystemIdentity,
 } from './lib/system-identity-cache';
 import { processConnectionOpened } from './lib/usage/process-resources';
@@ -18,6 +19,7 @@ import {
   HEADER_SAP_PASSWORD,
 } from '@mcp-abap-adt/interfaces-network';
 import { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
+import type { ToolArgs, ToolResultLike } from '@mcp-abap-adt/lib/handlers';
 import { requestContextFromHeaders } from '@mcp-abap-adt/lib/request-context';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import cds from '@sap/cds';
@@ -31,10 +33,13 @@ import {
   type DestinationResolution,
   resolveDestinationSapConfig,
 } from './connections/destinationResolver';
+import { isReadEnvelopeCall } from './lib/additional-read-handlers';
+import { AgentReadServer } from './lib/agent-read-server';
 import { logErrorSafely } from './lib/errorUtils';
-import { describeCaller } from './lib/exposition';
+import { describeCaller, resolveExposition } from './lib/exposition';
 import { maskLoginForLog } from './lib/log-mask';
 import { loggerAdapter } from './lib/logger';
+import { longSessionsIfReady } from './lib/long-session';
 import { rawHandlerRegistry } from './lib/raw-handler-registry';
 import { safeStop } from './lib/request-connection';
 import {
@@ -43,9 +48,15 @@ import {
   resolveRequestSystem,
   runWithRequestSystem,
 } from './lib/request-system-context';
+import {
+  createEnvelopeOwner,
+  readOptions,
+  sessionReadBuffers,
+} from './lib/session-read-buffers';
 import { resolveSystemType, type SystemType } from './lib/system-type';
 import { assertToolAllowed } from './lib/tool-authorization';
 import { buildRawToolExpositionMap } from './lib/tool-exposition-map';
+import { resolveSessionKey } from './session-id';
 
 interface SapContext {
   sapConfig: SapConfig;
@@ -412,7 +423,19 @@ export async function createMCPServerForRequest(
       // onprem-only CreateProgram) and, in lib 16, whether a create asks the
       // system for its responsible (cloud) or takes the login (onprem) — per
       // instance, without mutating the global SAP_SYSTEM_TYPE env var.
+      const { key } = resolveSessionKey(req);
+      const sessions = longSessionsIfReady();
+      const session = key && sessions?.get(caller.id, key);
+      const sapIdentity = connectionSapIdentity(connection);
+      const readBuffer =
+        session && sapIdentity
+          ? sessionReadBuffers.scope(caller.id, session.key, sapIdentity)
+          : undefined;
       const mcpServer = new EmbeddableMcpServer({
+        readBuffer,
+        envelopes: createEnvelopeOwner(),
+        partsPerEnvelope: readOptions().partsPerEnvelope,
+        requestsInFlight: readOptions().requestsInFlight,
         connection,
         logger: loggerAdapter,
         systemType,
@@ -483,12 +506,61 @@ export async function createMCPServerForRequest(
       // Cleanup function - MUST be called after request completes
       // Once per request: the server calls it from the response's `close`
       // listener AND from its `finally`; both get the same teardown.
+      // Raw HTTP is normally stateless. A live x-clh-session can keep an
+      // additional read-only dispatcher for its open envelopes. Never share
+      // an InstanceEnvelopes between EmbeddableMcpServer instances.
+      const envelopeCall = async (
+        name: string,
+        args: ToolArgs,
+      ): Promise<ToolResultLike> => {
+        const refused = (text: string): ToolResultLike => ({
+          isError: true,
+          content: [{ type: 'text', text }],
+        });
+        if (!sessions || !session || !sapIdentity)
+          return refused(
+            'envelopes_unavailable: a raw read envelope requires a live x-clh-session and an identified SAP user.',
+          );
+        const result = await sessions.run(session, async () => {
+          session.rawEnvelopeInstances ??= new Map();
+          const instances = session.rawEnvelopeInstances;
+          let instance = instances.get(sapIdentity);
+          if (!instance) {
+            const envelopes = createEnvelopeOwner();
+            const server = new AgentReadServer(
+              { connection, logger: loggerAdapter, envelopes, readBuffer },
+              resolveExposition(['MCP_Reader']),
+            );
+            instance = {
+              server,
+              envelopes,
+              close: () => server.close(),
+            };
+            instances.set(sapIdentity, instance);
+          }
+          instance.server.bind(connection);
+          try {
+            return await instance.server.call(name, args);
+          } finally {
+            instance.server.unbind();
+            if (instance.envelopes.size() === 0) {
+              instances.delete(sapIdentity);
+              await instance.close();
+            }
+          }
+        });
+        return 'refused' in result ? refused(result.refused) : result;
+      };
+
       let cleaning: Promise<void> | null = null;
+      let rawEnvelopeRun: Promise<ToolResultLike> | undefined;
       const cleanup = (): Promise<void> => {
         cleaning ??= teardown();
         return cleaning;
       };
       const teardown = async () => {
+        // A disconnected HTTP client does not interrupt a dispatched envelope.
+        await rawEnvelopeRun?.catch(() => undefined);
         try {
           await transport.close();
         } catch (err) {
@@ -518,7 +590,8 @@ export async function createMCPServerForRequest(
         const rpc = body as {
           method?: string;
           id?: string | number;
-          params?: { name?: string };
+          jsonrpc?: string;
+          params?: { name?: string; arguments?: ToolArgs };
         };
         if (rpc?.method === 'tools/call') {
           try {
@@ -550,7 +623,24 @@ export async function createMCPServerForRequest(
             abapGitRemote: requestContextFromHeaders(httpReq.headers)
               .abapGitRemote,
           },
-          () => transport.handleRequest(httpReq, res, body),
+          async () => {
+            const name = rpc?.params?.name;
+            const args = rpc?.params?.arguments ?? {};
+            if (
+              rpc?.jsonrpc === '2.0' &&
+              rpc.method === 'tools/call' &&
+              rpc.id !== undefined &&
+              name &&
+              isReadEnvelopeCall(name, args)
+            ) {
+              rawEnvelopeRun = envelopeCall(name, args);
+              const result = await rawEnvelopeRun;
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+              return;
+            }
+            await transport.handleRequest(httpReq, res, body);
+          },
         );
       };
 

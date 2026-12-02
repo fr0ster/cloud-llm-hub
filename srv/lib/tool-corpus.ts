@@ -19,6 +19,7 @@ export type SharedCorpusDoc = {
   exposition?: string;
   cached: boolean;
   readOnlyHint?: boolean;
+  acceptsEnvelopeHandle?: boolean;
 };
 
 /** Collections follow MCP effects; absent annotations conservatively mean write. */
@@ -30,7 +31,7 @@ export function collectionFor(readOnlyHint: boolean | undefined): ToolRole {
 export const COMMITTED_BUNDLE_FINGERPRINT: EmbedderFingerprint = {
   provider: 'sap-ai-sdk',
   embeddingModel: 'text-embedding-3-small',
-  resourceGroup: 'default',
+  resourceGroup: 'cloud-llm-hub',
 };
 
 const h12 = (s: string) =>

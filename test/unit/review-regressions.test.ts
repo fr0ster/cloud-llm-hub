@@ -84,20 +84,24 @@ it('checker offered tools exclude writes even with developer permissions', async
     }),
   );
   const ids = result.ok ? result.value.map((r) => r.metadata.id) : [];
-  // Read-only checker receives the reader top-k (default 5) without cluster expansion.
+  // Read-only checker receives the reader seeds and their read envelope companions.
   expect(ids).toEqual(
     expect.arrayContaining([
       'tool:GetClass',
       'tool:GetProgram',
       'tool:CheckClass',
       'tool:GetATCFindings',
+      'tool:CreateReadEnvelope',
+      'tool:ExecuteReadEnvelope',
+      'tool:DiscardReadEnvelope',
+      'tool:ListReadEnvelopes',
     ]),
   );
-  expect(ids).toHaveLength(4);
+  expect(ids).toHaveLength(8);
   expect(ids).not.toContain('tool:CreateClass');
   expect(
     ids.filter((id) => /^tool:(Create|Update|Delete|Activate)/.test(id ?? '')),
-  ).toEqual([]);
+  ).toEqual(['tool:CreateReadEnvelope']);
 });
 
 it('keeps both users and both sessions independently and deletes only the named owner', async () => {

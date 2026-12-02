@@ -12,7 +12,89 @@ import {
 import { collectionFor, type SharedCorpusDoc } from '../../srv/lib/tool-corpus';
 import { toolDefinitionAnnotations } from '../../srv/lib/tool-definition-effects';
 import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
-import { selectStepTools } from '../../srv/lib/tool-selection';
+import {
+  selectStepTools,
+  withReadEnvelopeCompanions,
+} from '../../srv/lib/tool-selection';
+
+const envelopeNames = [
+  'CreateReadEnvelope',
+  'ExecuteReadEnvelope',
+  'DiscardReadEnvelope',
+  'ListReadEnvelopes',
+];
+
+it.each(['step-kind', 'per-collection'] as const)(
+  'expands an envelope-capable selection without score filtering or duplication (%s)',
+  (strategy) => {
+    const docs = getSharedCorpusDocs();
+    const row = (name: string) => ({
+      text: name,
+      score: -1,
+      metadata: { id: `tool:${name}`, readOnlyHint: true },
+    });
+    const select = (names: string[]) =>
+      selectStepTools(
+        names.map(row),
+        docs,
+        false,
+        false,
+        (result) => result.metadata.id !== 'tool:DiscardReadEnvelope',
+        5,
+        2,
+        strategy,
+      ).map((result) => result.metadata.id);
+    expect(
+      docs.find((doc) => doc.name === 'GetClass')?.acceptsEnvelopeHandle,
+    ).toBe(true);
+    const expected = [
+      'GetClass',
+      ...envelopeNames.filter((name) => name !== 'DiscardReadEnvelope'),
+    ]
+      .map((name) => `tool:${name}`)
+      .sort();
+    expect(select(['GetClass']).sort()).toEqual(expected);
+    expect(select(['GetClass', 'ExecuteReadEnvelope']).sort()).toEqual(
+      expected,
+    );
+    expect(select(['GetDumpSection'])).toEqual(['tool:GetDumpSection']);
+    expect(select([])).toEqual([]);
+  },
+);
+
+it('expands LLM selections only from the allowed candidate catalogue and actual schemas', async () => {
+  const retriever = withReadEnvelopeCompanions({
+    name: 'llm',
+    async retrieve(request) {
+      return { ok: true, value: { names: [request.text] } };
+    },
+  });
+  const candidates = [
+    {
+      name: 'NewRead',
+      inputSchema: { properties: { envelope_handle: { type: 'string' } } },
+    },
+    { name: 'GetClass', inputSchema: { properties: {} } },
+    ...envelopeNames
+      .filter((name) => name !== 'DiscardReadEnvelope')
+      .map((name) => ({ name, inputSchema: { properties: {} } })),
+  ].map((candidate) => ({ ...candidate, description: candidate.name }));
+  expect(await retriever.retrieve({ text: 'NewRead', candidates })).toEqual({
+    ok: true,
+    value: {
+      names: [
+        'NewRead',
+        'CreateReadEnvelope',
+        'ExecuteReadEnvelope',
+        'ListReadEnvelopes',
+      ],
+    },
+  });
+  expect(await retriever.retrieve({ text: 'GetClass', candidates })).toEqual({
+    ok: true,
+    value: { names: ['GetClass'] },
+  });
+});
 
 it('defaults to step-kind with five reader seeds and two writer seeds', () => {
   const readers = Array.from({ length: 6 }, (_, index) => ({
@@ -68,6 +150,7 @@ it('expands every writer seed within its own budget without comparing reader sco
       'tool:UpdateTableType',
       'tool:GetTableTypeVersions',
       'tool:ActivateTableType',
+      ...envelopeNames.map((name) => `tool:${name}`),
     ]),
   );
   expect(ids).not.toContain('tool:GetSqlQuery');

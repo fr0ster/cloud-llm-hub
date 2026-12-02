@@ -4,8 +4,27 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- Read ABAP sources by size, outline views and individual elements using GetObjectOutline and GetSourcePart on onprem and cloud.
+- Read the connected SAP system's ABAP keyword documentation through GetAbapKeywordDocumentation on onprem and cloud.
+- Read type groups and their versions on onprem and cloud; developers can create, update, delete and activate type groups on onprem.
+- Reader exposition includes the upstream expanded read-only tool set.
+- On cloud, read delivered program outlines and include main programs, and read enhancement implementations subject to SAP authorization.
+- Conditional source-part reads reuse a SAP-identity-scoped buffer for the lifetime of a hub session; configure LLM_AGENT_READ_BUFFER and LLM_AGENT_READ_BUFFER_MB.
+- Read envelope tools group independent reads within an agent request or across raw MCP requests carrying a live x-clh-session; LLM_AGENT_BATCH_OPEN_ENVELOPES optionally bounds open envelopes per instance.
+- Operators can request raw envelope parts, set the parts per envelope, and configure requests in flight without introducing hub-selected defaults.
+
+### Changed
+
+- Upgrade @mcp-abap-adt/lib to 26.0.3 and adt-clients to 49.0.1; data reads and memory snapshot reads require explicit counts.
+- Multi-object reads use the caller's requested bounds and SAP's own defaults; failed tool replies include typed connection and session causes when available.
+- The hub continues to expose only core tools, not the compact facade.
+- Tool retrieval corpus follows the new schemas, descriptions and tool set.
+
 ### Fixed
 
+- Conditional partial reads through SAP Cloud SDK destinations now admit HTTP 304 when requested by the library.
 - LLM-only sessions no longer refuse a request to remember facts for later in the conversation; the conversation keeps them, and only an explicit request to save them in a collection is treated as an action.
 
 ## [12.3.0] - 2026-11-28

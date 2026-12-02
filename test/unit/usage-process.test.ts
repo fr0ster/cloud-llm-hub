@@ -38,6 +38,9 @@ jest.mock('../../srv/connections/connectionFactory', (): object => ({
   }),
 }));
 jest.mock('../../srv/lib/system-identity-cache', (): object => ({
+  ...jest.requireActual<typeof import('../../srv/lib/system-identity-cache')>(
+    '../../srv/lib/system-identity-cache',
+  ),
   bindSystemIdentity: (): void => {},
   warmSystemIdentity: async (): Promise<void> => {},
 }));

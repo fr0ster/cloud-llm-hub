@@ -1,9 +1,44 @@
-import type { RagResult } from '@mcp-abap-adt/llm-agent';
+import type { IToolRetriever, RagResult } from '@mcp-abap-adt/llm-agent';
 import type { SharedCorpusDoc } from './tool-corpus';
 import { collectionFor } from './tool-corpus';
 import { toolObjects } from './tool-objects';
 
 export type ToolSelection = 'per-collection' | 'step-kind';
+
+const readEnvelopeCompanions = new Set([
+  'CreateReadEnvelope',
+  'ExecuteReadEnvelope',
+  'DiscardReadEnvelope',
+  'ListReadEnvelopes',
+]);
+
+/** The LLM retriever receives an already permission-filtered catalogue. */
+export function withReadEnvelopeCompanions(
+  retriever: IToolRetriever,
+): IToolRetriever {
+  return {
+    name: retriever.name,
+    async retrieve(request, options) {
+      const result = await retriever.retrieve(request, options);
+      if (!result.ok) return result;
+      const names = new Set(result.value.names);
+      const needsEnvelope = request.candidates.some(({ name, inputSchema }) => {
+        const properties = inputSchema.properties;
+        return (
+          names.has(name) &&
+          properties !== null &&
+          typeof properties === 'object' &&
+          Object.hasOwn(properties, 'envelope_handle')
+        );
+      });
+      if (!needsEnvelope) return result;
+      for (const { name } of request.candidates) {
+        if (readEnvelopeCompanions.has(name)) names.add(name);
+      }
+      return { ...result, value: { ...result.value, names: [...names] } };
+    },
+  };
+}
 
 /** Shared by production retrieval and the oracle evaluation harness. */
 export function selectStepTools(
@@ -45,13 +80,8 @@ export function selectStepTools(
     writers.map((row) => toolObjects[nameOf(row)]).filter(Boolean),
   );
   const names = new Set(found.map(nameOf));
-  for (const doc of docs) {
-    if (
-      !toolObjects[doc.name] ||
-      !objects.has(toolObjects[doc.name]) ||
-      names.has(doc.name)
-    )
-      continue;
+  const addAllowed = (doc: SharedCorpusDoc) => {
+    if (names.has(doc.name)) return;
     const row: RagResult = {
       text: doc.text,
       score: 0,
@@ -65,6 +95,17 @@ export function selectStepTools(
     if (isAllowed(row)) {
       found.push(row);
       names.add(doc.name);
+    }
+  };
+  for (const doc of docs) {
+    if (toolObjects[doc.name] && objects.has(toolObjects[doc.name]))
+      addAllowed(doc);
+  }
+  // Envelope lifecycle tools are companions even when they were not retrieved.
+  // Check the complete selection, including reads added by writer expansion.
+  if (found.some((row) => byName.get(nameOf(row))?.acceptsEnvelopeHandle)) {
+    for (const doc of docs) {
+      if (readEnvelopeCompanions.has(doc.name)) addAllowed(doc);
     }
   }
   return found.filter(

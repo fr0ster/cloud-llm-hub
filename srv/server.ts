@@ -127,6 +127,7 @@ import {
   requireLongSession,
   sessionMiddleware,
 } from './lib/session-middleware';
+import { readOptions } from './lib/session-read-buffers';
 import { createSessionRecordStore } from './lib/session-record-store';
 import { openAiSessionRefusal } from './lib/throttle-surfacing';
 import {
@@ -600,6 +601,7 @@ cds.on('bootstrap', (app: Application) => {
   // Configuration shape errors stop the server here, before it listens. The
   // instances are built from it later, in `served`.
   getAgentConfig();
+  readOptions();
   // After getAgentConfig(): the default store follows the session RAG backend.
   // Logged here, not in agent-config.ts, which session-config imports.
   const sessions = sessionConfig();

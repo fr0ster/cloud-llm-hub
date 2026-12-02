@@ -1,16 +1,19 @@
 ---
 name: abap-read-source
-description: Load full ABAP program source via MCP — main program, all includes, active enhancements and BAdI implementations — before any analysis
+description: Load ABAP source evidence via MCP, reading large sources by outline and selected elements before analysis
 ---
 
 # abap-read-source
 
-## Steps (each tool call exactly ONCE)
+## Steps
 
-1. `ReadProgram(<name>)` — main source.
-2. `GetIncludesList(<name>)` — all include names.
-3. `GetInclude(<include_name>)` — for every include from step 2.
-4. `GetProgFullCode(<name>, <type>)` - reading a full report code.
+1. Use `GetProgram` with `part: "size"` to assess the main source on onprem or cloud.
+2. Use `GetIncludesList` to identify the report's includes.
+3. For large sources, use `GetObjectOutline` with `view: "kinds"`, then
+   `view: "parts"` and filters to find the relevant elements.
+4. Use `GetSourcePart` with the selected refs or addresses for the evidence
+   needed. Use `GetProgram` or `GetInclude` for small sources or when a whole
+   source is explicitly required. On legacy, use supported source and range reads.
 
 ## Output
 

@@ -10,6 +10,14 @@ import {
 } from '../../srv/lib/tool-query-analyzer';
 import { runWithSessionId } from '../../srv/request-session';
 
+const readTools = [
+  'tool:GetSqlQuery',
+  'tool:CreateReadEnvelope',
+  'tool:ExecuteReadEnvelope',
+  'tool:DiscardReadEnvelope',
+  'tool:ListReadEnvelopes',
+];
+
 function searchWith(analyzeText: (text: string) => Promise<ToolQueryAnalysis>) {
   const analyzer = new ToolQueryAnalyzer({
     chat: jest.fn(),
@@ -84,7 +92,7 @@ it.each([
       for (const text of texts) {
         const ids = await search(text);
         if (text === 'read request') {
-          expect(ids).toEqual(['tool:GetSqlQuery']);
+          expect(ids).toEqual(readTools);
         } else {
           expect(ids).toEqual(
             expect.arrayContaining([
@@ -118,9 +126,7 @@ it.each([true, false])(
         ['later', !needsAbapSystem],
         ['later', !needsAbapSystem],
       ] as const) {
-        expect(await search(text)).toEqual(
-          needsSystem ? ['tool:GetSqlQuery'] : [],
-        );
+        expect(await search(text)).toEqual(needsSystem ? readTools : []);
       }
     });
     expect(analyze).toHaveBeenCalledTimes(3);
@@ -142,6 +148,6 @@ it('offers SAP readers after a documentation-only step in the same request', asy
   }));
   await runWithSessionId('adaptive-run', async () => {
     expect(await search(documents)).toEqual([]);
-    expect(await search(sapInspection)).toEqual(['tool:GetSqlQuery']);
+    expect(await search(sapInspection)).toEqual(readTools);
   });
 });

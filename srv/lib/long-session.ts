@@ -9,7 +9,9 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
+import type { InstanceEnvelopes } from '@mcp-abap-adt/lib/embeddable';
 import cds from '@sap/cds';
+import type { AgentReadServer } from './agent-read-server';
 import type { DumpScope } from './principal';
 import { type SessionConfig, sessionConfig } from './session-config';
 import {
@@ -17,6 +19,7 @@ import {
   longSessionLlms,
   runWithRequestLlms,
 } from './session-llms';
+import { sessionReadBuffers } from './session-read-buffers';
 import type { UserMcpBridge } from './user-mcp-bridge';
 
 export type CloseReason = 'explicit' | 'ttl' | 'shutdown';
@@ -29,6 +32,12 @@ export interface CredentialBinding {
   jwt?: string;
   /** The destination authenticates with the user JWT: SAP basic headers are ignored. */
   userDependent?: boolean;
+}
+
+export interface RawEnvelopeInstance {
+  server: AgentReadServer;
+  envelopes: InstanceEnvelopes;
+  close(): Promise<void>;
 }
 
 export interface LongSession {
@@ -47,6 +56,8 @@ export interface LongSession {
   connection?: IAbapConnection;
   dumpScope?: DumpScope;
   binding?: CredentialBinding;
+  /** Stateful raw-envelope instances, isolated by the authenticated SAP identity. */
+  rawEnvelopeInstances?: Map<string, RawEnvelopeInstance>;
 }
 
 export type OpenRefusal = { refused: 'SESSION_LIMIT' | 'SESSION_EXISTS' };
@@ -296,8 +307,15 @@ export class LongSessionRegistry {
     try {
       entry.session.userMcp?.close();
       await entry.tail;
+      await Promise.allSettled(
+        [...(entry.session.rawEnvelopeInstances?.values() ?? [])].map(
+          (instance) => instance.close(),
+        ),
+      );
+      entry.session.rawEnvelopeInstances?.clear();
       await this.hooks.onClose(entry.session, reason);
     } finally {
+      sessionReadBuffers.release(entry.session.userId, entry.session.key);
       disposeSessionLlms(entry.session);
       this.entries.delete(id);
     }

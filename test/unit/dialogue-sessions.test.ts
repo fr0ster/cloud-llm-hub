@@ -2896,6 +2896,7 @@ test('synchronous steps acquire and release session leases, bind connection and 
       expect.any(Function),
       undefined,
       ['readonly', 'search', 'system'],
+      { userId: 'alice', sessionId: 'key' },
     );
     expect(mockDrain).toHaveBeenCalledTimes(4);
     expect(mockRelease).toHaveBeenCalledTimes(4);

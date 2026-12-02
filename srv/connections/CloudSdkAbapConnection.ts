@@ -11,6 +11,7 @@ import type {
 import { CSRF_CONFIG, CSRF_ERROR_MESSAGES } from '@mcp-abap-adt/connection';
 import type { IAdtWireResponse } from '@mcp-abap-adt/interfaces-adt-connection';
 import {
+  encodeAllParameters,
   executeHttpRequest,
   type HttpRequestConfig,
 } from '@sap-cloud-sdk/http-client';
@@ -918,6 +919,7 @@ export class CloudSdkAbapConnection implements AbapConnection {
       noLog,
       noResend,
       stateless,
+      admitNotModified,
     } = options;
     const normalizedMethod = method.toUpperCase();
     // No deadline here, not even one the ADT client passes in `timeout`. A long
@@ -1016,34 +1018,49 @@ export class CloudSdkAbapConnection implements AbapConnection {
       });
     }
 
-    try {
-      // Use executeHttpRequest from SAP Cloud SDK
-      // This automatically handles:
-      // - Destination resolution
-      // - Authentication (Basic, OAuth2ClientCredentials, OAuth2SAMLBearerAssertion)
-      // - Proxy configuration
-      // - Token refresh
-      const destination = await this.sdkDestination();
-      const requestConfig: HttpRequestConfig = {
-        method: normalizedMethod as 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
-        url: requestUrl,
-        headers: requestHeaders,
-        httpAgent: this.getHttpAgent(),
-        ...(noResend
+    const requestConfig = (
+      headers: Record<string, string>,
+    ): HttpRequestConfig => ({
+      method: normalizedMethod as 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
+      url: requestUrl,
+      headers,
+      httpAgent: this.getHttpAgent(),
+      ...(noResend
+        ? {
+            maxRedirects: 0,
+            validateStatus: (status: number) => status >= 200 && status < 400,
+          }
+        : admitNotModified
           ? {
-              maxRedirects: 0,
-              validateStatus: (status: number) => status >= 200 && status < 400,
+              validateStatus: (status: number) =>
+                (status >= 200 && status < 300) || status === 304,
             }
           : {}),
-        params: params as HttpRequestConfig['params'],
-        data,
-      };
+      params: params as HttpRequestConfig['params'],
+      // The SDK treats custom params as already encoded by default. ADT
+      // clients supply raw parameter values, so encode them at this boundary.
+      parameterEncoder: encodeAllParameters,
+      data,
+    });
+    try {
+      // Use executeHttpRequest from SAP Cloud SDK
+      // This automatically handles destination resolution, authentication,
+      // proxy configuration and token refresh.
+      const destination = await this.sdkDestination();
       // A credentialed request must not be resent by the SDK's CSRF middleware.
       const response = noResend
-        ? await executeHttpRequest(destination, requestConfig, {
+        ? await executeHttpRequest(destination, requestConfig(requestHeaders), {
             fetchCsrfToken: false,
           })
-        : await executeHttpRequest(destination, requestConfig);
+        : await executeHttpRequest(destination, requestConfig(requestHeaders));
+      if (!noLog) {
+        const conditional = Object.keys(requestHeaders).some(
+          (name) => name.toLowerCase() === 'if-none-match',
+        );
+        logger.debug(
+          `${normalizedMethod} ${this.redactLogText(requestUrl)} answered ${response.status}${conditional ? ' (conditional)' : ''}`,
+        );
+      }
 
       // Capture cookies from response to maintain session affinity
       // Critical for stateful sessions: lock → update → unlock → activate chain
@@ -1142,21 +1159,7 @@ export class CloudSdkAbapConnection implements AbapConnection {
 
           const retryResponse = await executeHttpRequest(
             await this.sdkDestination(),
-            {
-              method: normalizedMethod as
-                | 'GET'
-                | 'POST'
-                | 'PUT'
-                | 'DELETE'
-                | 'PATCH',
-              url: requestUrl,
-              headers: retryHeaders,
-              httpAgent: this.getHttpAgent(),
-              // biome-ignore lint/suspicious/noExplicitAny: SAP Cloud SDK params type is not fully typed
-              params: params as Record<string, any> | undefined,
-              // biome-ignore lint/suspicious/noExplicitAny: SAP Cloud SDK data type accepts any
-              data: data as any,
-            },
+            requestConfig(retryHeaders),
           );
 
           return this.convertToAdtResponse<T, D>(retryResponse, requestUrl);

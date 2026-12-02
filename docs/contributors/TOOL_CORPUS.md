@@ -33,7 +33,7 @@
 - **SAP AI Core resource groups.** Startup and the build step look for the
   exact bundle first, then bundles for the groups listed in
   `LLM_AGENT_EMBEDDING_COMPATIBLE_RESOURCE_GROUPS`. The committed bundle uses
-  the `default` group. Bundles and Qdrant records use the same fingerprint
+  the `cloud-llm-hub` group (the group with an embedding deployment the project has); a deployment in another group builds its own bundle at deploy. Bundles and Qdrant records use the same fingerprint
   rule. The provider, embedding model, and endpoint must match, and a previous
   resource group must be listed in the setting.
 - **What a missing corpus looks like.** The process keeps running, but no

@@ -1986,6 +1986,7 @@ async function open(
               () => llms.run(() => run(pipeline.signal)),
               lease.dumpScope,
               factory.exposition,
+              { userId, sessionId: key },
             ),
           ),
         );

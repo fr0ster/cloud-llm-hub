@@ -22,6 +22,7 @@ import {
   SearchHandlersGroup,
   SystemHandlersGroup,
 } from '@mcp-abap-adt/lib/handlers';
+import { AdditionalReadHandlersGroup } from './additional-read-handlers';
 import type { ExpositionLevel } from './exposition';
 import { SYSTEM_TOOLS_THAT_WRITE } from './exposition';
 
@@ -69,6 +70,7 @@ export function buildToolExpositionMap(
 
   const groups: Array<{ name: ExpositionLevel; group: HandlerGroupLike }> = [
     { name: 'readonly', group: new ReadOnlyHandlersGroup(ctx) },
+    { name: 'readonly', group: new AdditionalReadHandlersGroup(ctx) },
     { name: 'high', group: new HighLevelHandlersGroup(ctx) },
     { name: 'search', group: new SearchHandlersGroup(ctx) },
     { name: 'system', group: new SystemHandlersGroup(ctx) },
@@ -95,6 +97,12 @@ export function buildToolExpositionMap(
   }
 
   map.set('DiscardBackgroundRun', 'high');
+  for (const tool of [
+    'GetSourcePart',
+    'GetAbapKeywordDocumentation',
+    'GetObjectOutline',
+  ])
+    map.set(tool, 'readonly');
   return map;
 }
 
