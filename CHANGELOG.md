@@ -22,6 +22,10 @@ All notable changes to this project will be documented in this file. The format 
 - The hub continues to expose only core tools, not the compact facade.
 - Tool retrieval corpus follows the new schemas, descriptions and tool set.
 
+### Security
+
+- Direct SAP connections (`x-sap-url`) verify the server certificate again: the hub no longer sets `TLS_REJECT_UNAUTHORIZED=0` at start. Destination connections were not affected; the SAP Cloud SDK verifies them by the destination's own trust settings. A development system with a self-signed certificate reached by URL opts out with that variable in its own environment.
+
 ### Fixed
 
 - Conditional partial reads through SAP Cloud SDK destinations now admit HTTP 304 when requested by the library.
