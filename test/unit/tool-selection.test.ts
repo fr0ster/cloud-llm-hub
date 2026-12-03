@@ -14,7 +14,7 @@ import { toolDefinitionAnnotations } from '../../srv/lib/tool-definition-effects
 import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
 import {
   selectStepTools,
-  withReadEnvelopeCompanions,
+  withToolCompanions,
 } from '../../srv/lib/tool-selection';
 
 const envelopeNames = [
@@ -63,7 +63,7 @@ it.each(['step-kind', 'per-collection'] as const)(
 );
 
 it('expands LLM selections only from the allowed candidate catalogue and actual schemas', async () => {
-  const retriever = withReadEnvelopeCompanions({
+  const retriever = withToolCompanions({
     name: 'llm',
     async retrieve(request) {
       return { ok: true, value: { names: [request.text] } };
@@ -93,6 +93,92 @@ it('expands LLM selections only from the allowed candidate catalogue and actual 
   expect(await retriever.retrieve({ text: 'GetClass', candidates })).toEqual({
     ok: true,
     value: { names: ['GetClass'] },
+  });
+});
+
+it.each(['step-kind', 'per-collection'] as const)(
+  'adds permitted source-part companions outside the retrieval budget (%s)',
+  (strategy) => {
+    const docs = getSharedCorpusDocs();
+    const rows = docs
+      .filter((doc) => ['UpdateSourcePart', 'GetSourcePart'].includes(doc.name))
+      .map((doc) => ({
+        text: doc.text,
+        score: -1,
+        metadata: { id: doc.id, readOnlyHint: doc.readOnlyHint },
+      }));
+    const select = (grantsWriteLevel: boolean, denied: string[] = []) =>
+      selectStepTools(
+        rows,
+        docs,
+        true,
+        grantsWriteLevel,
+        (row) => !denied.some((name) => row.metadata.id === `tool:${name}`),
+        1,
+        1,
+        strategy,
+      )
+        .map((row) => row.metadata.id)
+        .sort();
+    expect(select(true)).toEqual([
+      'tool:GetObjectOutline',
+      'tool:GetSourcePart',
+      'tool:UpdateSourcePart',
+    ]);
+    expect(select(true, ['GetSourcePart'])).toEqual([
+      'tool:GetObjectOutline',
+      'tool:UpdateSourcePart',
+    ]);
+    expect(select(true, ['GetObjectOutline'])).toEqual([
+      'tool:GetSourcePart',
+      'tool:UpdateSourcePart',
+    ]);
+    expect(select(false)).toEqual(['tool:GetSourcePart']);
+    expect(select(true, ['UpdateSourcePart'])).not.toContain(
+      'tool:GetObjectOutline',
+    );
+  },
+);
+
+it('adds source-part companions to LLM retrieval only when selected and permitted', async () => {
+  const retriever = withToolCompanions({
+    name: 'llm',
+    async retrieve(request) {
+      return { ok: true, value: { names: request.text.split(',') } };
+    },
+  });
+  const candidates = [
+    'UpdateSourcePart',
+    'GetSourcePart',
+    'GetObjectOutline',
+  ].map((name) => ({
+    name,
+    description: name,
+    inputSchema: { properties: {} },
+  }));
+  expect(
+    await retriever.retrieve({
+      text: 'UpdateSourcePart,GetSourcePart',
+      candidates,
+    }),
+  ).toEqual({
+    ok: true,
+    value: { names: ['UpdateSourcePart', 'GetSourcePart', 'GetObjectOutline'] },
+  });
+  expect(
+    await retriever.retrieve({
+      text: 'UpdateSourcePart',
+      candidates: candidates.filter(({ name }) => name !== 'GetSourcePart'),
+    }),
+  ).toEqual({
+    ok: true,
+    value: { names: ['UpdateSourcePart', 'GetObjectOutline'] },
+  });
+  expect(
+    await retriever.retrieve({ text: 'GetSourcePart', candidates }),
+  ).toEqual({
+    ok: true,
+    value: { names: ['GetSourcePart'] },
   });
 });
 

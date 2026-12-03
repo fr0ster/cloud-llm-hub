@@ -57,7 +57,7 @@ import {
 import {
   selectStepTools,
   type ToolSelection,
-  withReadEnvelopeCompanions,
+  withToolCompanions,
 } from './lib/tool-selection';
 import { resolverFor, TrustResolver } from './lib/trust-resolver';
 import { TrustStore } from './lib/trust-store';
@@ -3178,9 +3178,7 @@ async function configureToolRetriever(
       config.toolRetrieval.model,
       'tool-retriever',
     );
-    builder.withToolRetriever(
-      withReadEnvelopeCompanions(new LlmToolRetriever(llm)),
-    );
+    builder.withToolRetriever(withToolCompanions(new LlmToolRetriever(llm)));
   }
 }
 

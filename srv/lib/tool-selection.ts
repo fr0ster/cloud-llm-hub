@@ -12,10 +12,17 @@ const readEnvelopeCompanions = new Set([
   'ListReadEnvelopes',
 ]);
 
+const sourcePartCompanions = new Set(['GetSourcePart', 'GetObjectOutline']);
+
+function companionNames(names: Set<string>, needsEnvelope: boolean) {
+  return new Set([
+    ...(needsEnvelope ? readEnvelopeCompanions : []),
+    ...(names.has('UpdateSourcePart') ? sourcePartCompanions : []),
+  ]);
+}
+
 /** The LLM retriever receives an already permission-filtered catalogue. */
-export function withReadEnvelopeCompanions(
-  retriever: IToolRetriever,
-): IToolRetriever {
+export function withToolCompanions(retriever: IToolRetriever): IToolRetriever {
   return {
     name: retriever.name,
     async retrieve(request, options) {
@@ -31,9 +38,10 @@ export function withReadEnvelopeCompanions(
           Object.hasOwn(properties, 'envelope_handle')
         );
       });
-      if (!needsEnvelope) return result;
+      const companions = companionNames(names, needsEnvelope);
+      if (!companions.size) return result;
       for (const { name } of request.candidates) {
-        if (readEnvelopeCompanions.has(name)) names.add(name);
+        if (companions.has(name)) names.add(name);
       }
       return { ...result, value: { ...result.value, names: [...names] } };
     },
@@ -101,12 +109,14 @@ export function selectStepTools(
     if (toolObjects[doc.name] && objects.has(toolObjects[doc.name]))
       addAllowed(doc);
   }
-  // Envelope lifecycle tools are companions even when they were not retrieved.
+  // Companion tools are included even when they were not retrieved.
   // Check the complete selection, including reads added by writer expansion.
-  if (found.some((row) => byName.get(nameOf(row))?.acceptsEnvelopeHandle)) {
-    for (const doc of docs) {
-      if (readEnvelopeCompanions.has(doc.name)) addAllowed(doc);
-    }
+  const companions = companionNames(
+    names,
+    found.some((row) => byName.get(nameOf(row))?.acceptsEnvelopeHandle),
+  );
+  for (const doc of docs) {
+    if (companions.has(doc.name)) addAllowed(doc);
   }
   return found.filter(
     (row, index) =>

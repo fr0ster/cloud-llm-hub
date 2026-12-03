@@ -26,6 +26,64 @@ function sapWrite(
 }
 
 test.each([
+  ['CLAS/OC', 'class'],
+  ['INTF/OI', 'interface'],
+  ['PROG/P', 'program'],
+  ['PROG/I', 'include'],
+  ['FUGR/F', 'functionGroup'],
+  ['FUGR/FF', 'functionModule'],
+])('identifies an UpdateSourcePart target for %s', (objectType, type) => {
+  const entry = sapWrite('UpdateSourcePart', {
+    include: '/sap/bc/adt/source/main',
+    source_hash: 'new-hash',
+    edits: [{ first_line: 1, last_line: 2 }],
+  });
+  entry.call.arguments = {
+    object_type: objectType,
+    object_name: 'ZOBJECT',
+    ...(objectType === 'FUGR/FF' ? { function_group: 'ZGROUP' } : {}),
+  };
+  const targets = [
+    {
+      type,
+      name: 'ZOBJECT',
+      ...(objectType === 'FUGR/FF' ? { function_group: 'ZGROUP' } : {}),
+    },
+  ];
+  expect(journalTargets(entry)).toEqual(targets);
+  expect(writeActions([entry])).toContain(
+    `"operation":"UpdateSourcePart","targets":${JSON.stringify(targets)}`,
+  );
+});
+
+test('records the requested source-part target even when the write is refused', () => {
+  const entry = sapWrite(
+    'UpdateSourcePart',
+    {
+      kind: 'refusal',
+      code: 'include_not_member',
+    },
+    true,
+  );
+  entry.call.arguments = {
+    object_type: 'CLAS/OC',
+    object_name: 'ZCL_TEST',
+  };
+  expect(journalTargets(entry)).toEqual([{ type: 'class', name: 'ZCL_TEST' }]);
+  expect(journalOutcome(entry)).toBe('failed');
+});
+
+test.each([
+  { object_type: 'invalid', object_name: 'ZOBJECT' },
+  { object_type: 'CLAS/OC', object_name: '' },
+  { object_type: 'CLAS/OC' },
+])('does not invent a target for invalid source-part arguments %p', (args) => {
+  const entry = sapWrite('UpdateSourcePart', 'refused', true);
+  entry.call.arguments = args;
+  expect(journalTargets(entry)).toEqual([]);
+});
+
+test.each([
   ['terse', { success: true, task_number: 'DEVK900007' }],
   ['full', { 'tm:root': { '@': { 'tm:number': 'DEVK900007' } } }],
   ['raw', taskXml],

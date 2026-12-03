@@ -17,7 +17,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
-- Upgrade @mcp-abap-adt/lib to 26.1.0 and adt-clients to 49.0.1; developers can change source parts with UpdateSourcePart, and data reads and memory snapshot reads require explicit counts.
+- Upgrade @mcp-abap-adt/lib to 26.1.0 and adt-clients to 49.0.1; developers can change source parts with UpdateSourcePart, with permitted outline and source-part read companions and typed write journal targets; data reads and memory snapshot reads require explicit counts.
 - Multi-object reads use the caller's requested bounds and SAP's own defaults; failed tool replies include typed connection and session causes when available.
 - The hub continues to expose only core tools, not the compact facade.
 - Tool retrieval corpus follows the new schemas, descriptions and tool set.
