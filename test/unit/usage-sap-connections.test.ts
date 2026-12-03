@@ -112,6 +112,9 @@ jest.mock('../../srv/connections/destinationResolver', (): object => ({
   }),
 }));
 jest.mock('../../srv/lib/system-identity-cache', (): object => ({
+  ...jest.requireActual<typeof import('../../srv/lib/system-identity-cache')>(
+    '../../srv/lib/system-identity-cache',
+  ),
   cachedSystemIdentity: (): null => null,
   bindSystemIdentity: (): void => {},
   warmSystemIdentity: async (): Promise<void> => duringWarmup(),
@@ -138,6 +141,9 @@ jest.mock('../../srv/connections/connectionFactory', (): object => ({
   },
 }));
 jest.mock('@mcp-abap-adt/lib/embeddable', (): object => ({
+  ...jest.requireActual<typeof import('@mcp-abap-adt/lib/embeddable')>(
+    '@mcp-abap-adt/lib/embeddable',
+  ),
   EmbeddableMcpServer: class {
     constructor(options: ServerOptions) {
       optionsSeen.push(options);

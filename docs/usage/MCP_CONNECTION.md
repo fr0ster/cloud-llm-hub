@@ -28,18 +28,16 @@ change anything in the system?
 
 | Level | What it reaches | Tools your role allows |
 |-------|-----------------|---------|
-| **Reader** | everything that changes nothing — reading objects and source, search, and system diagnostics (structure, where-used, dumps, profiler data, `GetSqlQuery`) | up to **67** |
-| **Developer** | Reader, plus the high-level tools that change things — create / update / delete / activate, and running ABAP | up to **234** |
+| **Reader** | everything that changes nothing — reading objects and source, search, and system diagnostics (structure, where-used, dumps, profiler data, `GetSqlQuery`) | Read tools |
+| **Developer** | Reader, plus the high-level tools that change things — create / update / delete / activate, and running ABAP | Read and write tools |
 
-The hub serves **234** tools in total. It serves neither the upstream low-level
-group (the `*Low` write API) nor the compact facade (`Handler*`) — see the last note below.
+The hub serves the core tool sets, including read envelope tools. It does not
+serve the upstream low-level write group or the compact facade.
 
-**"Up to", because your role is not the only filter.** These are the counts your
-role permits. The server then drops any tool that does not apply to the system
+**Your role is not the only filter.** The server then drops any tool that does not apply to the system
 behind your destination — each tool declares an `available_in`, and an
 on-premise destination and an ABAP Cloud one therefore expose different sets.
-So `tools/list` returns *at most* these numbers, and the exact figure depends on
-which destination you connect to.
+The exact `tools/list` contents depend on the destination and channel.
 
 Tool access and administration use separate role collections:
 
@@ -69,9 +67,9 @@ Two consequences worth knowing:
   `RuntimeRunProgram` sit in the upstream `system` group with the diagnostics,
   but executing arbitrary code can change anything, so they are grouped with
   the write tools.
-- **The low-level group and the compact facade (`Handler*`) are not
-  served.** The high-level tools do the same work whole; a client that asks
-  for one of these by name is refused.
+- **The low-level group and the compact facade are not served.** Use the core
+  tools for size, source parts, keyword documentation, validation and data reads.
+  Type group writes use the object-oriented tools on onprem only.
 
 ### The role decides what may RUN, not just what is offered
 

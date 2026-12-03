@@ -659,3 +659,31 @@ Effective worker model and limit values supplied by configuration report
 `source: 'config'`; session settings report `source: 'user'`.
 
 LLM-only sessions support read-only RAG tools to search and read collections. Collection writes and SAP actions are refused.
+
+
+#### Source-part reads and read envelopes
+
+For onprem and cloud, partial source reads reuse a session-owned conditional
+read buffer, isolated by session and SAP identity and discarded when the hub
+session ends. On legacy, the library refuses unsupported source parts.
+
+| Environment or MTA parameter | Launch flag | Default |
+|---|---|---|
+| `LLM_AGENT_READ_BUFFER` | `--read-buffer` | true |
+| `LLM_AGENT_READ_BUFFER_MB` | `--read-buffer-mb` | Library default (64 MB) |
+| `LLM_AGENT_BATCH_OPEN_ENVELOPES` | `--batch-open-envelopes` | No bound |
+| `LLM_AGENT_BATCH_KEEP_RAW_PARTS` | `--batch-keep-raw-parts` | false |
+| `LLM_AGENT_BATCH_PARTS_PER_ENVELOPE` | `--batch-parts-per-envelope` | No bound |
+| `LLM_AGENT_REQUESTS_IN_FLIGHT` | `--requests-in-flight` | One |
+
+Local configuration is overridden by environment and then explicit launch
+flags. Numeric settings take positive whole numbers. Do not set a buffer
+size when the buffer is disabled.
+
+A read envelope belongs to the agent request instance, not the read buffer;
+execute or discard it during that request. Raw MCP clients must supply a
+live, caller-owned `x-clh-session` to use read envelopes across requests.
+The hub retains a separate read-only dispatcher for open envelopes in that
+session and closes it when the last envelope ends or the hub session closes.
+Each call uses its own SAP connection. Plain calls without a session cannot
+hold an envelope.

@@ -1,4 +1,4 @@
-﻿import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
+import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
 import { createConnection } from '../../srv/connections/connectionFactory';
 import { resolveExposition } from '../../srv/lib/exposition';
 import { outageFromToolResult } from '../../srv/lib/mcp-outage';
@@ -133,7 +133,7 @@ it('a listed long read opens and closes a fresh session, leaving the main connec
     await client.connect(clientTransport);
     const result = await client.callTool({
       name: 'GetTableContents',
-      arguments: { table_name: 'T000' },
+      arguments: { table_name: 'T000', max_rows: 100 },
     });
     expect(JSON.stringify(result)).not.toContain(
       'fresh_connection_unavailable',

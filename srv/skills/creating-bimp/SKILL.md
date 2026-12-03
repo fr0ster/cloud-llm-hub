@@ -9,6 +9,10 @@ The BIMP is the ABAP class the interface BDEF's `managed implementation in class
 points at. It is deliberately thin: the global class stays empty, and the actual logic lives in
 a local handler class inside it.
 
+For a change to an existing large implementation class, read the needed part with
+`GetSourcePart`, then use `UpdateSourcePart` with the returned `source_hash` and
+include instead of replacing the whole source.
+
 ## The rule
 
 - **Global class**: `PUBLIC ABSTRACT FINAL FOR BEHAVIOR OF <Z_I_Root>`, empty implementation.

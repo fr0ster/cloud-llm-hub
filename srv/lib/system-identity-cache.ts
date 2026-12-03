@@ -150,6 +150,12 @@ export function bindSystemIdentity(
   sessions.set(connection, { session, systemType });
 }
 
+export function connectionSapIdentity(
+  connection: IAbapConnection,
+): string | undefined {
+  return sessions.get(connection)?.session?.key;
+}
+
 export function cachedSystemIdentity(
   connection: IAbapConnection,
 ): SystemIdentity | undefined {

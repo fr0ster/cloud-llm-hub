@@ -41,7 +41,7 @@ export function hasUnansweredSapWrite(
   return false;
 }
 
-export type SapTarget = { type: string; name: string };
+export type SapTarget = { type: string; name: string; function_group?: string };
 export type RagTarget = CollectionAddress & { record?: string };
 export type JournalTarget = SapTarget | RagTarget;
 
@@ -363,6 +363,14 @@ const sapTargetFields: Record<string, readonly string[]> = {
   ],
 };
 const name = z.string().min(1);
+const sourcePartTargetTypes = new Map([
+  ['CLAS/OC', 'class'],
+  ['INTF/OI', 'interface'],
+  ['PROG/P', 'program'],
+  ['PROG/I', 'include'],
+  ['FUGR/F', 'functionGroup'],
+  ['FUGR/FF', 'functionModule'],
+]);
 const namedObject = z.object({
   type: name,
   name,
@@ -396,6 +404,23 @@ function generatedTransportNumber(
 
 function sapTargets(entry: JournalEntry, data: Json | undefined): SapTarget[] {
   const { name: tool, arguments: args } = entry.call;
+  if (tool === 'UpdateSourcePart') {
+    const type = sourcePartTargetTypes.get(
+      name.safeParse(args.object_type).data ?? '',
+    );
+    const identity = name.safeParse(args.object_name).data;
+    if (!type || !identity) return [];
+    const functionGroup = name.safeParse(args.function_group).data;
+    return [
+      {
+        type,
+        name: identity,
+        ...(type === 'functionModule' && functionGroup
+          ? { function_group: functionGroup }
+          : {}),
+      },
+    ];
+  }
   if (tool === 'ActivateObjects') {
     return (
       batchActivation.safeParse(data).data?.objects ??

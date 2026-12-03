@@ -4,13 +4,34 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- Read ABAP sources by size, outline views and individual elements using GetObjectOutline and GetSourcePart on onprem and cloud.
+- Read the connected SAP system's ABAP keyword documentation through GetAbapKeywordDocumentation on onprem and cloud.
+- Read type groups and their versions on onprem and cloud; developers can create, update, delete and activate type groups on onprem.
+- Reader exposition includes the upstream expanded read-only tool set.
+- On cloud, read delivered program outlines and include main programs, and read enhancement implementations subject to SAP authorization.
+- Conditional source-part reads reuse a SAP-identity-scoped buffer for the lifetime of a hub session; configure LLM_AGENT_READ_BUFFER and LLM_AGENT_READ_BUFFER_MB.
+- Read envelope tools group independent reads within an agent request or across raw MCP requests carrying a live x-clh-session; LLM_AGENT_BATCH_OPEN_ENVELOPES optionally bounds open envelopes per instance.
+- Operators can request raw envelope parts, set the parts per envelope, and configure requests in flight without introducing hub-selected defaults.
+
+### Changed
+
+- Upgrade @mcp-abap-adt/lib to 26.1.2 and adt-clients to 49.0.1; developers can change source parts with UpdateSourcePart, with permitted outline and source-part read companions and typed write journal targets; data reads and memory snapshot reads require explicit counts.
+- Multi-object reads use the caller's requested bounds and SAP's own defaults; failed tool replies include typed connection and session causes when available.
+- The hub continues to expose only core tools, not the compact facade.
+- Tool retrieval corpus follows the new schemas, descriptions and tool set.
+
 ### Security
 
 - Direct SAP connections (`x-sap-url`) verify the server certificate again: the hub no longer sets `TLS_REJECT_UNAUTHORIZED=0` at start. Destination connections were not affected; the SAP Cloud SDK verifies them by the destination's own trust settings. A development system with a self-signed certificate reached by URL opts out with that variable in its own environment.
 
 ### Fixed
 
+- Conditional partial reads through SAP Cloud SDK destinations now admit HTTP 304 when requested by the library.
 - LLM-only sessions no longer refuse a request to remember facts for later in the conversation; the conversation keeps them, and only an explicit request to save them in a collection is treated as an action.
+- A `Check*` tool whose check never ran (SAP answered `notProcessed`: the object or the asked version is missing) is answered as a failure, not as a success (@mcp-abap-adt/lib 26.1.2).
+- Recalled session history reaches the model oldest first with each turn's time, the current request is separated from recalled context by its own header, and differences between dates are computed (@mcp-abap-adt/llm-agent-libs 38.3.2). A user's new note was read as a line of history, and "what did I ask first" named the newest turn.
 
 ## [12.3.0] - 2026-11-28
 

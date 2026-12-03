@@ -3,7 +3,16 @@ import {
   ExpositionFilteringRag,
   getSharedCorpusDocs,
 } from '../../srv/agent-manager';
+import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
 import { resolveExposition } from '../../srv/lib/exposition';
+import { runWithProfileTools } from '../../srv/request-session';
+
+const envelopeTools = [
+  'CreateReadEnvelope',
+  'ExecuteReadEnvelope',
+  'DiscardReadEnvelope',
+  'ListReadEnvelopes',
+].map((name) => `tool:${name}`);
 
 async function search(
   seed: string,
@@ -58,9 +67,12 @@ it('expands writer seeds with allowed reads, checks and activation, without dupl
   expect(names[0]).not.toBe('tool:ActivateProgram');
 });
 
-it('keeps reader seeds unexpanded and applies the reader budget', async () => {
+it('expands reader seeds only with envelope companions beyond the reader budget', async () => {
   const rows = await search('GetProgram', 'MCP_Reader', 1, 1);
-  expect(rows).toHaveLength(1);
+  expect(rows).toHaveLength(1 + envelopeTools.length);
+  expect(rows.map((row) => row.metadata.id)).toEqual(
+    expect.arrayContaining(envelopeTools),
+  );
   expect(
     rows.every(
       (row) =>
@@ -70,10 +82,32 @@ it('keeps reader seeds unexpanded and applies the reader budget', async () => {
   ).toBe(true);
 });
 
-it('generic seeds add no cluster members', async () => {
+it('generic envelope reads add companions but no object cluster members', async () => {
   const rows = await search('GetSqlQuery', 'MCP_Developer', 1, 1);
-  expect(rows).toHaveLength(1);
+  expect(rows).toHaveLength(1 + envelopeTools.length);
   expect(rows[0].metadata.id).toBe('tool:GetSqlQuery');
+  expect(rows.map((row) => row.metadata.id)).toEqual(
+    expect.arrayContaining(envelopeTools),
+  );
+});
+
+it('offers only the envelope companions allowed by the profile for a class read', async () => {
+  const ids = await runWithProfileTools(
+    new AgentToolPermissions([
+      'GetClass',
+      'CreateReadEnvelope',
+      'ExecuteReadEnvelope',
+    ]),
+    async () =>
+      (await search('GetClass', 'MCP_Reader', 1, 1)).map(
+        (row) => row.metadata.id,
+      ),
+  );
+  expect(ids).toEqual([
+    'tool:GetClass',
+    'tool:CreateReadEnvelope',
+    'tool:ExecuteReadEnvelope',
+  ]);
 });
 
 it('does not expand reader seeds for a write role', async () => {
@@ -118,7 +152,11 @@ it('caps both collections independently even when the caller requests a larger K
   });
   if (!result.ok) throw new Error('query failed');
   expect(
-    result.value.filter((row) => row.metadata.exposition === 'readonly'),
+    result.value.filter(
+      (row) =>
+        row.metadata.exposition === 'readonly' &&
+        !envelopeTools.some((id) => id === row.metadata.id),
+    ),
   ).toHaveLength(1);
   expect(
     result.value.filter((row) => row.metadata.exposition === 'high'),

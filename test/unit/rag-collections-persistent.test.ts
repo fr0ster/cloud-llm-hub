@@ -82,8 +82,11 @@ import {
 jest.setTimeout(120_000);
 
 const DIM = 8;
-const oldFingerprint = COMMITTED_BUNDLE_FINGERPRINT;
-const currentFingerprint = { ...oldFingerprint, resourceGroup: 'new-group' };
+const oldFingerprint = {
+  ...COMMITTED_BUNDLE_FINGERPRINT,
+  resourceGroup: 'default',
+};
+const currentFingerprint = COMMITTED_BUNDLE_FINGERPRINT;
 
 type PgClient = Awaited<ReturnType<typeof createPgClient>>;
 

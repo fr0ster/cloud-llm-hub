@@ -98,8 +98,8 @@ export const SYSTEM_TOOLS_THAT_WRITE: Readonly<
  *   `system` (minus {@link SYSTEM_TOOLS_THAT_WRITE}, re-tagged to `high`).
  * - **Developer** — Reader plus everything that changes something: `high`.
  *
- * The low-level API and the compact facade are not levels here: the hub serves
- * neither. A tool of theirs is in no group, and a tool in no group is refused
+ * Neither the low-level API nor the compact facade is served. A tool of theirs
+ * is in no group, and a tool in no group is refused
  * to everyone (`assertToolAllowed` fails closed on an unclassified tool).
  *
  * Tool roles map onto two levels. Admin grants no tool exposition:

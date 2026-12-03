@@ -24,6 +24,7 @@ import { type Embedding, embedderFingerprint } from '../../srv/lib/providers';
 import { createCollectionProvider } from '../../srv/lib/rag-provider-factory';
 import {
   COMMITTED_BUNDLE_FINGERPRINT,
+  fingerprintHash,
   type SharedCorpusDoc,
 } from '../../srv/lib/tool-corpus';
 import {
@@ -263,7 +264,8 @@ describe('decideToolBuild', () => {
   it('skips the build when the committed bundle uses a configured previous resource group', () => {
     process.env.LLM_AGENT_RAG_TYPE = 'vector';
     process.env.LLM_AGENT_RESOURCE_GROUP = 'new-group';
-    process.env.LLM_AGENT_EMBEDDING_COMPATIBLE_RESOURCE_GROUPS = 'default';
+    process.env.LLM_AGENT_EMBEDDING_COMPATIBLE_RESOURCE_GROUPS =
+      COMMITTED_BUNDLE_FINGERPRINT.resourceGroup;
     const config = loadAgentConfig();
     const bundle = {
       header: {
@@ -287,17 +289,32 @@ describe('decideToolBuild', () => {
     const config = loadAgentConfig();
     expect(config.rag.embedder?.kind).toBe('sap-ai-core');
     const fp = fingerprintOf(config);
+    expect(fp.resourceGroup).toBe('default');
+    const file = `tool-embeddings.${fingerprintHash(fp)}.json`;
+    const committed = loadToolEmbeddingBundle('tool-embeddings.json');
+    if (!committed) throw new Error('Expected the committed tool bundle');
+    // Model an existing default-group bundle without relying on local files.
+    const bundle = {
+      ...committed,
+      header: { ...committed.header, embedderFingerprint: fp },
+    };
+    const readBundle = (name: string) => (name === file ? bundle : null);
+    const corpus = getSharedCorpusDocs();
+    expect(decideToolBuild(config, fp, corpus, readBundle)).toEqual({
+      action: 'skip',
+      reason: `${file} already matches`,
+    });
     const d = decideToolBuild(
       config,
       fp,
-      getSharedCorpusDocs().map((doc, index) =>
+      corpus.map((doc, index) =>
         index === 0 ? { ...doc, text: `${doc.text} changed schema` } : doc,
       ),
-      loadToolEmbeddingBundle,
+      readBundle,
     );
     expect(d).toEqual({
       action: 'build-bundle',
-      file: 'tool-embeddings.json',
+      file,
     });
   });
 

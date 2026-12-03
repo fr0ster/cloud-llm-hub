@@ -57,7 +57,8 @@ test.each(['onprem', 'cloud'] as const)(
       await server.connect(serverTransport);
       await client.connect(clientTransport);
       const listed = (await client.listTools()).tools.map((tool) => tool.name);
-      for (const name of [...writes, 'GetMainPrograms']) {
+      expect(listed).toContain('GetMainPrograms');
+      for (const name of writes) {
         expect(listed.includes(name)).toBe(systemType === 'onprem');
       }
     } finally {
@@ -146,12 +147,16 @@ test.each(writes)(
   },
 );
 
-test('include tools are on-premise only and CreateProgram has no program type argument', () => {
+test('include writes are onprem only, main programs also cloud, and CreateProgram has no program type argument', () => {
   const entries = new HandlerExporter().getHandlerEntries();
-  for (const name of [...writes, 'GetMainPrograms']) {
+  for (const name of writes) {
     const entry = entries.find((tool) => tool.toolDefinition.name === name);
     expect(entry?.toolDefinition.available_in).toEqual(['onprem']);
   }
+  expect(
+    entries.find((tool) => tool.toolDefinition.name === 'GetMainPrograms')
+      ?.toolDefinition.available_in,
+  ).toEqual(['onprem', 'cloud']);
   const program = entries.find(
     (tool) => tool.toolDefinition.name === 'CreateProgram',
   );

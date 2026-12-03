@@ -276,6 +276,7 @@ The foundation of any RAP BO is the database tables. We need 4 persistent tables
 > 2. `Update*` — sets the actual source code
 >
 > The agent handles both steps automatically.
+> For an existing large class or other supported source object, a targeted change can use `GetSourcePart` followed by `UpdateSourcePart` with the returned `source_hash` and include, rather than replacing the entire source.
 
 **Expected result:** Table `Z##_MARA` created and activated with 12 fields.
 

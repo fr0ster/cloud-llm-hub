@@ -12,7 +12,175 @@ import {
 import { collectionFor, type SharedCorpusDoc } from '../../srv/lib/tool-corpus';
 import { toolDefinitionAnnotations } from '../../srv/lib/tool-definition-effects';
 import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
-import { selectStepTools } from '../../srv/lib/tool-selection';
+import {
+  selectStepTools,
+  withToolCompanions,
+} from '../../srv/lib/tool-selection';
+
+const envelopeNames = [
+  'CreateReadEnvelope',
+  'ExecuteReadEnvelope',
+  'DiscardReadEnvelope',
+  'ListReadEnvelopes',
+];
+
+it.each(['step-kind', 'per-collection'] as const)(
+  'expands an envelope-capable selection without score filtering or duplication (%s)',
+  (strategy) => {
+    const docs = getSharedCorpusDocs();
+    const row = (name: string) => ({
+      text: name,
+      score: -1,
+      metadata: { id: `tool:${name}`, readOnlyHint: true },
+    });
+    const select = (names: string[]) =>
+      selectStepTools(
+        names.map(row),
+        docs,
+        false,
+        false,
+        (result) => result.metadata.id !== 'tool:DiscardReadEnvelope',
+        5,
+        2,
+        strategy,
+      ).map((result) => result.metadata.id);
+    expect(
+      docs.find((doc) => doc.name === 'GetClass')?.acceptsEnvelopeHandle,
+    ).toBe(true);
+    const expected = [
+      'GetClass',
+      ...envelopeNames.filter((name) => name !== 'DiscardReadEnvelope'),
+    ]
+      .map((name) => `tool:${name}`)
+      .sort();
+    expect(select(['GetClass']).sort()).toEqual(expected);
+    expect(select(['GetClass', 'ExecuteReadEnvelope']).sort()).toEqual(
+      expected,
+    );
+    expect(select(['GetDumpSection'])).toEqual(['tool:GetDumpSection']);
+    expect(select([])).toEqual([]);
+  },
+);
+
+it('expands LLM selections only from the allowed candidate catalogue and actual schemas', async () => {
+  const retriever = withToolCompanions({
+    name: 'llm',
+    async retrieve(request) {
+      return { ok: true, value: { names: [request.text] } };
+    },
+  });
+  const candidates = [
+    {
+      name: 'NewRead',
+      inputSchema: { properties: { envelope_handle: { type: 'string' } } },
+    },
+    { name: 'GetClass', inputSchema: { properties: {} } },
+    ...envelopeNames
+      .filter((name) => name !== 'DiscardReadEnvelope')
+      .map((name) => ({ name, inputSchema: { properties: {} } })),
+  ].map((candidate) => ({ ...candidate, description: candidate.name }));
+  expect(await retriever.retrieve({ text: 'NewRead', candidates })).toEqual({
+    ok: true,
+    value: {
+      names: [
+        'NewRead',
+        'CreateReadEnvelope',
+        'ExecuteReadEnvelope',
+        'ListReadEnvelopes',
+      ],
+    },
+  });
+  expect(await retriever.retrieve({ text: 'GetClass', candidates })).toEqual({
+    ok: true,
+    value: { names: ['GetClass'] },
+  });
+});
+
+it.each(['step-kind', 'per-collection'] as const)(
+  'adds permitted source-part companions outside the retrieval budget (%s)',
+  (strategy) => {
+    const docs = getSharedCorpusDocs();
+    const rows = docs
+      .filter((doc) => ['UpdateSourcePart', 'GetSourcePart'].includes(doc.name))
+      .map((doc) => ({
+        text: doc.text,
+        score: -1,
+        metadata: { id: doc.id, readOnlyHint: doc.readOnlyHint },
+      }));
+    const select = (grantsWriteLevel: boolean, denied: string[] = []) =>
+      selectStepTools(
+        rows,
+        docs,
+        true,
+        grantsWriteLevel,
+        (row) => !denied.some((name) => row.metadata.id === `tool:${name}`),
+        1,
+        1,
+        strategy,
+      )
+        .map((row) => row.metadata.id)
+        .sort();
+    expect(select(true)).toEqual([
+      'tool:GetObjectOutline',
+      'tool:GetSourcePart',
+      'tool:UpdateSourcePart',
+    ]);
+    expect(select(true, ['GetSourcePart'])).toEqual([
+      'tool:GetObjectOutline',
+      'tool:UpdateSourcePart',
+    ]);
+    expect(select(true, ['GetObjectOutline'])).toEqual([
+      'tool:GetSourcePart',
+      'tool:UpdateSourcePart',
+    ]);
+    expect(select(false)).toEqual(['tool:GetSourcePart']);
+    expect(select(true, ['UpdateSourcePart'])).not.toContain(
+      'tool:GetObjectOutline',
+    );
+  },
+);
+
+it('adds source-part companions to LLM retrieval only when selected and permitted', async () => {
+  const retriever = withToolCompanions({
+    name: 'llm',
+    async retrieve(request) {
+      return { ok: true, value: { names: request.text.split(',') } };
+    },
+  });
+  const candidates = [
+    'UpdateSourcePart',
+    'GetSourcePart',
+    'GetObjectOutline',
+  ].map((name) => ({
+    name,
+    description: name,
+    inputSchema: { properties: {} },
+  }));
+  expect(
+    await retriever.retrieve({
+      text: 'UpdateSourcePart,GetSourcePart',
+      candidates,
+    }),
+  ).toEqual({
+    ok: true,
+    value: { names: ['UpdateSourcePart', 'GetSourcePart', 'GetObjectOutline'] },
+  });
+  expect(
+    await retriever.retrieve({
+      text: 'UpdateSourcePart',
+      candidates: candidates.filter(({ name }) => name !== 'GetSourcePart'),
+    }),
+  ).toEqual({
+    ok: true,
+    value: { names: ['UpdateSourcePart', 'GetObjectOutline'] },
+  });
+  expect(
+    await retriever.retrieve({ text: 'GetSourcePart', candidates }),
+  ).toEqual({
+    ok: true,
+    value: { names: ['GetSourcePart'] },
+  });
+});
 
 it('defaults to step-kind with five reader seeds and two writer seeds', () => {
   const readers = Array.from({ length: 6 }, (_, index) => ({
@@ -68,6 +236,7 @@ it('expands every writer seed within its own budget without comparing reader sco
       'tool:UpdateTableType',
       'tool:GetTableTypeVersions',
       'tool:ActivateTableType',
+      ...envelopeNames.map((name) => `tool:${name}`),
     ]),
   );
   expect(ids).not.toContain('tool:GetSqlQuery');

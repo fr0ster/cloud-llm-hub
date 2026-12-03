@@ -11,6 +11,7 @@ import {
 import { hasDialogueState } from './dialogue-store';
 import { hasRunRecord } from './run-record-store';
 import { disposeSessionLlms } from './session-llms';
+import { sessionReadBuffers } from './session-read-buffers';
 
 /**
  * Every store keyed by one session, in one place.
@@ -26,6 +27,7 @@ import { disposeSessionLlms } from './session-llms';
  * lease between the decision and the deletion.
  */
 export function deleteSessionState(userId: string, sessionId: string): void {
+  sessionReadBuffers.release(userId, sessionId);
   disposeSessionLlms({ userId, key: sessionId });
   deleteCollectionOverrides(userId, sessionId);
   clearSession(sessionId, userId);
@@ -43,6 +45,7 @@ export function deleteSessionState(userId: string, sessionId: string): void {
  */
 export function hasSessionState(userId: string, sessionId: string): boolean {
   return (
+    sessionReadBuffers.has(userId, sessionId) ||
     hasCollectionOverrides(userId, sessionId) ||
     hasSessionHistory(sessionId, userId) ||
     hasRunRecord(userId, sessionId) ||

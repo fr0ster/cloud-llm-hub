@@ -1,9 +1,52 @@
-import type { RagResult } from '@mcp-abap-adt/llm-agent';
+import type { IToolRetriever, RagResult } from '@mcp-abap-adt/llm-agent';
 import type { SharedCorpusDoc } from './tool-corpus';
 import { collectionFor } from './tool-corpus';
 import { toolObjects } from './tool-objects';
 
 export type ToolSelection = 'per-collection' | 'step-kind';
+
+const readEnvelopeCompanions = new Set([
+  'CreateReadEnvelope',
+  'ExecuteReadEnvelope',
+  'DiscardReadEnvelope',
+  'ListReadEnvelopes',
+]);
+
+const sourcePartCompanions = new Set(['GetSourcePart', 'GetObjectOutline']);
+
+function companionNames(names: Set<string>, needsEnvelope: boolean) {
+  return new Set([
+    ...(needsEnvelope ? readEnvelopeCompanions : []),
+    ...(names.has('UpdateSourcePart') ? sourcePartCompanions : []),
+  ]);
+}
+
+/** The LLM retriever receives an already permission-filtered catalogue. */
+export function withToolCompanions(retriever: IToolRetriever): IToolRetriever {
+  return {
+    name: retriever.name,
+    async retrieve(request, options) {
+      const result = await retriever.retrieve(request, options);
+      if (!result.ok) return result;
+      const names = new Set(result.value.names);
+      const needsEnvelope = request.candidates.some(({ name, inputSchema }) => {
+        const properties = inputSchema.properties;
+        return (
+          names.has(name) &&
+          properties !== null &&
+          typeof properties === 'object' &&
+          Object.hasOwn(properties, 'envelope_handle')
+        );
+      });
+      const companions = companionNames(names, needsEnvelope);
+      if (!companions.size) return result;
+      for (const { name } of request.candidates) {
+        if (companions.has(name)) names.add(name);
+      }
+      return { ...result, value: { ...result.value, names: [...names] } };
+    },
+  };
+}
 
 /** Shared by production retrieval and the oracle evaluation harness. */
 export function selectStepTools(
@@ -45,13 +88,8 @@ export function selectStepTools(
     writers.map((row) => toolObjects[nameOf(row)]).filter(Boolean),
   );
   const names = new Set(found.map(nameOf));
-  for (const doc of docs) {
-    if (
-      !toolObjects[doc.name] ||
-      !objects.has(toolObjects[doc.name]) ||
-      names.has(doc.name)
-    )
-      continue;
+  const addAllowed = (doc: SharedCorpusDoc) => {
+    if (names.has(doc.name)) return;
     const row: RagResult = {
       text: doc.text,
       score: 0,
@@ -66,6 +104,19 @@ export function selectStepTools(
       found.push(row);
       names.add(doc.name);
     }
+  };
+  for (const doc of docs) {
+    if (toolObjects[doc.name] && objects.has(toolObjects[doc.name]))
+      addAllowed(doc);
+  }
+  // Companion tools are included even when they were not retrieved.
+  // Check the complete selection, including reads added by writer expansion.
+  const companions = companionNames(
+    names,
+    found.some((row) => byName.get(nameOf(row))?.acceptsEnvelopeHandle),
+  );
+  for (const doc of docs) {
+    if (companions.has(doc.name)) addAllowed(doc);
   }
   return found.filter(
     (row, index) =>

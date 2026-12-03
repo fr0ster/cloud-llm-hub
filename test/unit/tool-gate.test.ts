@@ -97,6 +97,21 @@ const rows = [
 ];
 const trustedRows = [
   rows[0],
+  ...[
+    'CreateReadEnvelope',
+    'ExecuteReadEnvelope',
+    'DiscardReadEnvelope',
+    'ListReadEnvelopes',
+  ].map((name) =>
+    expect.objectContaining({
+      metadata: {
+        id: `tool:${name}`,
+        name,
+        exposition: 'readonly',
+        readOnlyHint: true,
+      },
+    }),
+  ),
   {
     ...rows[1],
     metadata: { ...rows[1].metadata, source: 'system:skills/read', trust: 4.8 },

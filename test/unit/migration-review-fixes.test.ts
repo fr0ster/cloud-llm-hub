@@ -8,6 +8,10 @@ const networkTools = z.object({
 
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import {
+  LongSessionRegistry,
+  setLongSessionsForTest,
+} from '../../srv/lib/long-session';
 import { establishRequestConnection } from '../../srv/lib/request-connection';
 
 jest.mock('../../srv/env-setup', () => ({}));
@@ -70,10 +74,12 @@ import { createMCPServerForRequest } from '../../srv/mcp-manager';
 
 const optionsSeen: any[] = [];
 jest.mock('@mcp-abap-adt/lib/embeddable', () => {
-  const Actual = jest.requireActual(
-    '@mcp-abap-adt/lib/embeddable',
-  ).EmbeddableMcpServer;
+  const actual = jest.requireActual<
+    typeof import('@mcp-abap-adt/lib/embeddable')
+  >('@mcp-abap-adt/lib/embeddable');
+  const Actual = actual.EmbeddableMcpServer;
   return {
+    ...actual,
     EmbeddableMcpServer: class extends Actual {
       constructor(options: any) {
         super(options);
@@ -270,7 +276,10 @@ it.each(['failed', 'connecting', 'reading'])(
     await server.connect(st);
     await client.connect(ct);
     const call = client
-      .callTool({ name: 'GetTableContents', arguments: { table_name: 'T000' } })
+      .callTool({
+        name: 'GetTableContents',
+        arguments: { table_name: 'T000', max_rows: 10 },
+      })
       .catch((e) => e);
     await entered;
     // Exercise the hub cleanup with the instance owning the in-flight fresh call.
@@ -326,26 +335,123 @@ it('raw tools/list shows only hub readonly tools', async () => {
   }
 });
 
-it('agent long reads finish on their request connection', async () => {
+it('keeps raw envelopes in a caller-owned session across request connections', async () => {
+  const registry = new LongSessionRegistry(
+    { ttlMs: 1000, maxSessions: 5, maxPerUser: 5, queueLength: 2 },
+    { onClose: async () => {} },
+  );
+  setLongSessionsForTest(registry);
+  const session = registry.open('reader', {});
+  if ('refused' in session) throw new Error(session.refused);
+  const sessionKey = session.key;
+  const resultSchema = z.object({
+    result: z.object({
+      isError: z.boolean().optional(),
+      content: z.array(z.object({ text: z.string() })),
+    }),
+  });
+  async function call(
+    user: string,
+    name: string,
+    args: Record<string, string> = {},
+  ) {
+    const req = request('BASIC', user);
+    req.headers['x-clh-session'] = sessionKey;
+    const bound = await createMCPServerForRequest(req);
+    const http = createServer(async (incoming, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of incoming) chunks.push(chunk);
+      await bound.handle(
+        incoming,
+        res,
+        JSON.parse(Buffer.concat(chunks).toString()),
+      );
+    });
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = http.address();
+      if (!address || typeof address === 'string')
+        throw new Error('No HTTP address');
+      const response = await fetch(`http://127.0.0.1:${address.port}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+      });
+      return resultSchema.parse(await response.json()).result;
+    } finally {
+      await bound.cleanup();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+    }
+  }
+  try {
+    const opened = await call('ALICE', 'CreateReadEnvelope');
+    expect(opened.isError).toBe(false);
+    const { envelope_handle } = z
+      .object({ envelope_handle: z.string() })
+      .parse(JSON.parse(opened.content[0].text));
+    expect(JSON.stringify(await call('ALICE', 'ListReadEnvelopes'))).toContain(
+      envelope_handle,
+    );
+    expect(
+      JSON.stringify(await call('BOB', 'ListReadEnvelopes')),
+    ).not.toContain(envelope_handle);
+    const recorded = await call('ALICE', 'GetClass', {
+      class_name: 'ZCL_TEST',
+      envelope_handle,
+    });
+    expect(recorded.isError).toBe(false);
+    expect(JSON.parse(recorded.content[0].text)).toMatchObject({
+      envelope_handle,
+      number: 1,
+    });
+    const discarded = await call('ALICE', 'DiscardReadEnvelope', {
+      envelope_handle,
+    });
+    expect(discarded.isError).toBe(false);
+    expect(session.rawEnvelopeInstances?.size).toBe(0);
+    expect(
+      created.every(({ connection }) => connection.close.mock.calls.length > 0),
+    ).toBe(true);
+  } finally {
+    await registry.close(session.userId, session.key, 'explicit');
+    setLongSessionsForTest(undefined);
+  }
+});
+
+it('agent GetTableContents finishes on its request connection', async () => {
   const adapter = await buildEmbeddedMcpAdapter('BASIC');
   const io = jest.fn(async () => {
     await new Promise((r) => setTimeout(r, 20));
     return {
       status: 200,
+      statusText: 'OK',
       headers: {},
       data: '<dataPreview:tableData xmlns:dataPreview="http://www.sap.com/adt/dataPreview"><totalRows>0</totalRows></dataPreview:tableData>',
+      config: {},
+      request: {},
     };
   });
   const connection = {
+    connect: async () => {},
     getBaseUrl: async () => 'http://sap',
     getSessionId: () => null,
+    setSessionType() {},
     makeAdtRequest: io,
   };
   const result = await runWithRequestConnection(
-    connection as never,
+    connection,
     () =>
       adapter.callTool('GetTableContents', {
         table_name: 'T000',
+        max_rows: 10,
         detail: 'raw',
       }),
     undefined,
@@ -379,7 +485,11 @@ it.each([1, 0, null, '1'])(
     const result = await runWithRequestConnection(
       { makeAdtRequest: io } as never,
       () =>
-        adapter.callTool('GetTableContents', { table_name: 'T000', timeout }),
+        adapter.callTool('GetTableContents', {
+          table_name: 'T000',
+          max_rows: 10,
+          timeout,
+        }),
       undefined,
       ['readonly', 'search', 'system'],
     );

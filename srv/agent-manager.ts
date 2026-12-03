@@ -54,7 +54,11 @@ import {
   queryToolCorpus,
   toolSearchFailure,
 } from './lib/tool-search-health';
-import { selectStepTools, type ToolSelection } from './lib/tool-selection';
+import {
+  selectStepTools,
+  type ToolSelection,
+  withToolCompanions,
+} from './lib/tool-selection';
 import { resolverFor, TrustResolver } from './lib/trust-resolver';
 import { TrustStore } from './lib/trust-store';
 import { userMcpRoles } from './lib/user-mcp-bridge';
@@ -117,6 +121,7 @@ import { withToolResultCap } from './lib/tool-result-cap';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { envelopedDescription } from '@mcp-abap-adt/lib/embeddable';
 import {
   type HandlerContext,
   HandlerExporter,
@@ -176,7 +181,12 @@ import {
   getAgentConfig,
   type RagBackendKind,
 } from './agent-config';
+import {
+  additionalReadEntries,
+  isReadEnvelopeCall,
+} from './lib/additional-read-handlers';
 import { runOutsideAdmission, trackCall } from './lib/admission-scope';
+import { AgentReadServer } from './lib/agent-read-server';
 import { destinationRequiresCredentials } from './lib/destination-authentication';
 import {
   createHubRagAccess,
@@ -184,7 +194,15 @@ import {
   initHubRagAccess,
 } from './lib/rag-access';
 import { createReadDedupContextStrategy } from './lib/read-dedup';
-import { connectionSystemType } from './lib/system-identity-cache';
+import {
+  createEnvelopeOwner,
+  readOptions,
+  sessionReadBuffers,
+} from './lib/session-read-buffers';
+import {
+  connectionSapIdentity,
+  connectionSystemType,
+} from './lib/system-identity-cache';
 
 export { destinationRequiresCredentials } from './lib/destination-authentication';
 
@@ -845,12 +863,10 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
 let toolAnnotations: Map<string, ToolEffectAnnotations | undefined> | undefined;
 function getToolAnnotations(): Map<string, ToolEffectAnnotations | undefined> {
   toolAnnotations ??= new Map(
-    new HandlerExporter(getHandlerExporterConfig())
-      .getHandlerEntries()
-      .map((e) => [
-        e.toolDefinition.name,
-        toolDefinitionAnnotations(e.toolDefinition),
-      ]),
+    agentHandlerEntries().map((e) => [
+      e.toolDefinition.name,
+      toolDefinitionAnnotations(e.toolDefinition),
+    ]),
   );
   return toolAnnotations;
 }
@@ -927,6 +943,7 @@ export function runWithCallerExposition<T>(
 const connectionALS = new AsyncLocalStorage<{
   connection: AbapConnectionLike;
   context: HandlerContext;
+  readServer: AgentReadServer;
   dumpScope?: DumpScope;
   /**
    * Exposition groups the CALLER's roles grant, from `resolveExposition`.
@@ -938,21 +955,62 @@ const connectionALS = new AsyncLocalStorage<{
   exposition?: ExpositionLevel[];
 }>();
 
-/**
- * Set per-request connection for the current async context.
- * All MCP tool calls in this async scope will use the given connection
- * instead of the shared agent connection. Call before agent.process/streamProcess.
+interface RequestReadSession {
+  sessionId: string;
+  userId: string;
+}
+
+function requestHandlerContext(
+  connection: AbapConnectionLike,
+  session?: RequestReadSession,
+): HandlerContext {
+  const sessionId = session?.sessionId ?? getRequestSessionId();
+  const userId = session?.userId ?? getRequestUserId();
+  const sapIdentity = connectionSapIdentity(connection);
+  const envelopeKey = { context: {} };
+  return {
+    connection,
+    logger: loggerAdapter,
+    envelopes: createEnvelopeOwner(),
+    envelopeKey: () => envelopeKey,
+    ...(sessionId &&
+      userId &&
+      sapIdentity && {
+        readBuffer: sessionReadBuffers.scope(userId, sessionId, sapIdentity),
+      }),
+  };
+}
+
+/** Bind this request's connection before agent.process/streamProcess.
+ * The returned disposer closes the request's read envelopes; the caller
+ * still owns the SAP connection.
  */
 export function setRequestConnection(
   connection: AbapConnectionLike,
   dumpScope?: DumpScope,
   exposition?: ExpositionLevel[],
-): void {
-  const context: HandlerContext = {
+): () => Promise<void> {
+  const context = requestHandlerContext(connection);
+  const readServer = new AgentReadServer(context, exposition ?? []);
+  connectionALS.enterWith({
     connection,
-    logger: loggerAdapter,
-  };
-  connectionALS.enterWith({ connection, context, dumpScope, exposition });
+    context,
+    readServer,
+    dumpScope,
+    exposition,
+  });
+  return () => closeRequestReads(context, readServer);
+}
+
+async function closeRequestReads(
+  context: HandlerContext,
+  readServer: AgentReadServer,
+): Promise<void> {
+  try {
+    await readServer.close();
+  } finally {
+    await context.envelopes?.dispose();
+  }
 }
 
 /**
@@ -970,12 +1028,20 @@ export function runWithRequestConnection<T>(
   fn: () => Promise<T>,
   dumpScope?: DumpScope,
   exposition?: ExpositionLevel[],
+  session?: RequestReadSession,
 ): Promise<T> {
-  const context: HandlerContext = {
-    connection,
-    logger: loggerAdapter,
-  };
-  return connectionALS.run({ connection, context, dumpScope, exposition }, fn);
+  const context = requestHandlerContext(connection, session);
+  const readServer = new AgentReadServer(context, exposition ?? []);
+  return connectionALS.run(
+    { connection, context, readServer, dumpScope, exposition },
+    async () => {
+      try {
+        return await fn();
+      } finally {
+        await closeRequestReads(context, readServer);
+      }
+    },
+  );
 }
 
 import { resolveDestinationSapConfig } from './connections/destinationResolver';
@@ -1658,20 +1724,18 @@ type ToolDocBasicEntry = {
   text: string;
 };
 
-function toolParamNames(inputSchema: ToolDocInput['inputSchema']): string {
-  if (inputSchema instanceof z.ZodObject)
-    return Object.keys(inputSchema.shape).join(', ');
-  if (!inputSchema || typeof inputSchema !== 'object') return '';
+function toolParamNames(inputSchema: ToolDocInput['inputSchema']): string[] {
+  if (inputSchema instanceof z.ZodObject) return Object.keys(inputSchema.shape);
+  if (!inputSchema || typeof inputSchema !== 'object') return [];
   if ('properties' in inputSchema) {
     const properties = inputSchema.properties;
     return properties && typeof properties === 'object'
-      ? Object.keys(properties).join(', ')
-      : '';
+      ? Object.keys(properties)
+      : [];
   }
   return Object.entries(inputSchema)
     .filter(([, value]) => value instanceof z.ZodType)
-    .map(([name]) => name)
-    .join(', ');
+    .map(([name]) => name);
 }
 
 /**
@@ -1681,7 +1745,7 @@ function toolParamNames(inputSchema: ToolDocInput['inputSchema']): string {
  * input schema's property names, whether it comes from Zod or MCP JSON Schema.
  */
 export function baseToolText(t: ToolDocInput): string {
-  const paramNames = toolParamNames(t.inputSchema);
+  const paramNames = toolParamNames(t.inputSchema).join(', ');
   const search = toolSearchText(t.name);
   return [
     `Tool: ${t.name}`,
@@ -1718,7 +1782,7 @@ export function buildToolDocs(tools: ToolDocInput[]): {
   const basicEntries: ToolDocBasicEntry[] = tools.map((t) => ({
     name: t.name,
     description: t.description || '',
-    paramNames: toolParamNames(t.inputSchema),
+    paramNames: toolParamNames(t.inputSchema).join(', '),
     text: baseToolText(t),
   }));
 
@@ -1810,6 +1874,8 @@ export function getHandlerExporterConfig() {
     includeSystem: true,
     includeData: true,
     includeSearch: true,
+    partsPerEnvelope: readOptions().partsPerEnvelope,
+    requestsInFlight: readOptions().requestsInFlight,
     logger: loggerAdapter,
   };
 }
@@ -1877,7 +1943,7 @@ function builtInToolTrust(resolver: TrustResolver): ToolTrust {
 
 export function isEmbeddedSystemTool(name: string): boolean {
   embeddedToolNames ??= new Set(
-    new HandlerExporter(getHandlerExporterConfig()).getToolNames(),
+    agentHandlerEntries().map((e) => e.toolDefinition.name),
   );
   return embeddedToolNames.has(name);
 }
@@ -1896,17 +1962,75 @@ export function getSystemToolTrust() {
   return builtInToolTrust(currentTrustResolver());
 }
 
+const SAP_READ_GUIDANCE =
+  'For large ABAP source, first read part:"size". Use GetObjectOutline with view:"kinds" then view:"parts" and filters, and GetSourcePart for only the needed elements. Provide explicit row_number for GetSqlQuery and max_rows for GetTableContents, based on the requested data. Provide max_objects for memory snapshot reads. On legacy, use the supported whole or ranged reads.';
+
 function agentToolDescription(description: string): string {
   // The exporter describes a server-owned fresh session for long reads.
-  return description.replace(
-    ' Runs on an ABAP session of its own and answers its result in the call.',
-    '',
-  );
+  return description
+    .replace(
+      ' Runs on an ABAP session of its own and answers its result in the call.',
+      '',
+    )
+    .replace(
+      ' Runs on an ABAP session of its own. By default the run goes on after the call, and its result comes back under the run_handle the call gives; with background false the result comes back in the call.',
+      '',
+    );
+}
+
+// Read the shipped admission table: it is the same table the server uses.
+const batchRows: { set: string; tool: string }[] = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      path.dirname(require.resolve('@mcp-abap-adt/lib')),
+      '..',
+      'tools',
+      'batch-handlers.json',
+    ),
+    'utf8',
+  ),
+);
+const envelopeReads = new Set(
+  batchRows.filter((row) => row.set === 'core').map((row) => row.tool),
+);
+
+function envelopeSurface(
+  name: string,
+  description: string,
+  inputSchema: z.ZodObject,
+) {
+  if (!envelopeReads.has(name)) return { description, inputSchema };
+  return {
+    description: envelopedDescription(description, name, true),
+    inputSchema: inputSchema.extend({
+      envelope_handle: z
+        .string()
+        .optional()
+        .describe(
+          'Handle of an open read envelope; the result comes back when executed.',
+        ),
+    }),
+  };
+}
+
+export function agentHandlerEntries() {
+  return [
+    ...new HandlerExporter(getHandlerExporterConfig()).getHandlerEntries(),
+    ...additionalReadEntries(),
+  ].map((entry) => {
+    const def = entry.toolDefinition;
+    return {
+      ...entry,
+      toolDefinition: {
+        ...def,
+        ...envelopeSurface(def.name, def.description, def.inputSchema),
+      },
+    };
+  });
 }
 
 export function listToolDefsFromExporter(): ToolDocInput[] {
-  const exporter = new HandlerExporter(getHandlerExporterConfig());
-  const coreTools = exporter.getHandlerEntries().map((e) => ({
+  const coreTools = agentHandlerEntries().map((e) => ({
     name: e.toolDefinition.name,
     annotations: toolDefinitionAnnotations(e.toolDefinition),
     description: agentToolDescription(e.toolDefinition.description),
@@ -1924,6 +2048,9 @@ export function listToolDefsFromExporter(): ToolDocInput[] {
  */
 export function getSharedCorpusDocs(): SharedCorpusDoc[] {
   const definitions = listToolDefsFromExporter();
+  const byName = new Map(
+    definitions.map((definition) => [definition.name, definition]),
+  );
   const { entries } = buildToolDocs(definitions);
   const expoMap = getToolExpositionMap();
   return entries.map((e) => ({
@@ -1932,8 +2059,10 @@ export function getSharedCorpusDocs(): SharedCorpusDoc[] {
     text: e.text,
     exposition: expoMap.get(e.name),
     cached: e.cached,
-    readOnlyHint: definitions.find((definition) => definition.name === e.name)
-      ?.annotations?.readOnlyHint,
+    readOnlyHint: byName.get(e.name)?.annotations?.readOnlyHint,
+    acceptsEnvelopeHandle: toolParamNames(
+      byName.get(e.name)?.inputSchema,
+    ).includes('envelope_handle'),
   }));
 }
 
@@ -2732,18 +2861,19 @@ export async function buildEmbeddedMcpAdapter(
   });
 
   // Load all handlers once. Tool selection applies the caller's role per request.
-  const exporter = new HandlerExporter(getHandlerExporterConfig());
-
-  const entries = exporter.getHandlerEntries();
+  const entries = agentHandlerEntries();
 
   // Cache tool names for discovery; dispatch creates call-local handlers.
-  const toolNames = new Set(entries.map((entry) => entry.toolDefinition.name));
+  const definitions = new Map(
+    entries.map((entry) => [entry.toolDefinition.name, entry.toolDefinition]),
+  );
+  const toolNames = new Set(definitions.keys());
 
   log.info('Building embedded MCP client', {
     destination: destinationName,
     connectionType: 'per-request',
     toolCount: entries.length,
-    tools: exporter.getToolNames(),
+    tools: [...toolNames],
   });
 
   // Named dispatcher so cloud-local tools can recurse by name (GetDumpSection
@@ -2819,6 +2949,16 @@ export async function buildEmbeddedMcpAdapter(
       );
     }
     const effectiveContext = requestScope.context;
+    const systemType = connectionSystemType(effectiveContext.connection);
+    const definition = definitions.get(name);
+    if (
+      (definition?.available_in?.length &&
+        !definition.available_in.includes(systemType)) ||
+      (definition?.variants &&
+        !definition.variants[systemType === 'cloud' ? 'cloud' : 'onprem'])
+    )
+      throw new Error(`Tool "${name}" is not available on ${systemType}`);
+    const useReadServer = isReadEnvelopeCall(name, args);
 
     if (
       (name === 'RuntimeRunClass' || name === 'RuntimeRunProgram') &&
@@ -2835,17 +2975,21 @@ export async function buildEmbeddedMcpAdapter(
       };
     }
     // The exporter applies the request connection's system type and resolver.
-    const callExporter = new HandlerExporter({
-      ...getHandlerExporterConfig(),
-      systemType: connectionSystemType(effectiveContext.connection),
-    });
-    const entry = callExporter
-      .getHandlerEntries()
-      .find((e) => e.toolDefinition.name === name);
-    if (!entry) throw new Error(`Unknown MCP tool: ${name}`);
     try {
       reportWorkerActivity(`tool ${name}`);
-      const toolCall = entry.call(effectiveContext, args);
+      let toolCall: Promise<ToolResultLike>;
+      if (useReadServer) {
+        toolCall = requestScope.readServer.call(name, args);
+      } else {
+        const entry = new HandlerExporter({
+          ...getHandlerExporterConfig(),
+          systemType,
+        })
+          .getHandlerEntries()
+          .find((e) => e.toolDefinition.name === name);
+        if (!entry) throw new Error(`Unknown MCP tool: ${name}`);
+        toolCall = entry.call(effectiveContext, args);
+      }
 
       // Registered before it is awaited. An ADT call is asynchronous in
       // substance: the slot, and the ADT session, must outlive it even when
@@ -2916,16 +3060,45 @@ export async function buildEmbeddedMcpAdapter(
   const listTools = adapter.listTools.bind(adapter);
   adapter.listTools = async (options) => {
     const result = await listTools(options);
+    const connection = connectionALS.getStore()?.connection;
+    const systemType = connection && connectionSystemType(connection);
     return result.ok
       ? {
           ok: true,
-          value: result.value.filter(
-            (tool) =>
-              !isRagTool(tool.name) &&
-              profileToolAllowed(tool.name) &&
-              (!isReadOnlyTools() ||
-                isReadOnlyTool(tool.name, getToolAnnotations().get(tool.name))),
-          ),
+          value: result.value.flatMap((tool) => {
+            const definition = definitions.get(tool.name);
+            if (
+              isRagTool(tool.name) ||
+              !profileToolAllowed(tool.name) ||
+              (isReadOnlyTools() &&
+                !isReadOnlyTool(tool.name, getToolAnnotations().get(tool.name)))
+            )
+              return [];
+            if (!systemType || !definition) return [tool];
+            if (
+              definition.available_in?.length &&
+              !definition.available_in.includes(systemType)
+            )
+              return [];
+            const variant =
+              definition.variants?.[
+                systemType === 'cloud' ? 'cloud' : 'onprem'
+              ];
+            if (definition.variants && !variant) return [];
+            if (!variant) return [tool];
+            const surface = envelopeSurface(
+              tool.name,
+              variant.description,
+              variant.inputSchema,
+            );
+            return [
+              {
+                ...tool,
+                description: agentToolDescription(surface.description),
+                inputSchema: toJsonSchema(surface.inputSchema),
+              },
+            ];
+          }),
         }
       : result;
   };
@@ -3005,7 +3178,7 @@ async function configureToolRetriever(
       config.toolRetrieval.model,
       'tool-retriever',
     );
-    builder.withToolRetriever(new LlmToolRetriever(llm));
+    builder.withToolRetriever(withToolCompanions(new LlmToolRetriever(llm)));
   }
 }
 
@@ -3068,7 +3241,7 @@ export async function configureDestinationAgentBuilder(
     ? userMcpClient(role)
     : undefined;
   const system = await appendBaseSkills(
-    [opts?.systemPrompt, sessionTools && userMcpDataPrompt]
+    [opts?.systemPrompt, SAP_READ_GUIDANCE, sessionTools && userMcpDataPrompt]
       .filter(Boolean)
       .join('\n'),
     skillsPool,

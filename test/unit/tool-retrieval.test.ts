@@ -95,11 +95,20 @@ describe('tool retrieval settings', () => {
   });
 });
 
+const envelopeNames = [
+  'CreateReadEnvelope',
+  'ExecuteReadEnvelope',
+  'DiscardReadEnvelope',
+  'ListReadEnvelopes',
+];
 const sapTools: McpTool[] = [
   {
     name: 'GetTableContents',
     description: 'Read table rows',
-    inputSchema: { type: 'object' },
+    inputSchema: {
+      type: 'object',
+      properties: { envelope_handle: { type: 'string' } },
+    },
   },
   {
     name: 'GetSqlQuery',
@@ -111,6 +120,11 @@ const sapTools: McpTool[] = [
     description: 'Create a domain',
     inputSchema: { type: 'object' },
   },
+  ...envelopeNames.map((name) => ({
+    name,
+    description: name,
+    inputSchema: { type: 'object' },
+  })),
 ];
 const client: IMcpClient = {
   listTools: async () => ({ ok: true, value: sapTools }),
@@ -212,9 +226,9 @@ function mockMainModel() {
   return { main, offered };
 }
 
-const selectedTool = expect.objectContaining({
-  function: expect.objectContaining({ name: 'GetTableContents' }),
-});
+const selectedTools = ['GetTableContents', ...envelopeNames].map((name) =>
+  expect.objectContaining({ function: expect.objectContaining({ name }) }),
+);
 
 it('uses the existing exposition-filtered tool RAG by default', async () => {
   const { offered } = mockMainModel();
@@ -224,7 +238,7 @@ it('uses the existing exposition-filtered tool RAG by default', async () => {
     expect(
       await handle.agent.process('Read table rows', options),
     ).toMatchObject({ ok: true, value: { content: 'Done' } });
-    expect(offered[0]).toContainEqual(selectedTool);
+    expect(offered[0]).toEqual(expect.arrayContaining(selectedTools));
     expect(offered[0]).not.toContainEqual(
       expect.objectContaining({
         function: expect.objectContaining({ name: 'CreateDomain' }),
@@ -276,6 +290,8 @@ it.each([
       expect(catalogue).toContain(JSON.stringify(sapTools[0]));
       expect(catalogue).not.toContain('"name":"rag_search"');
       expect(catalogue).not.toContain('"name":"submit_verdict"');
+      for (const name of envelopeNames)
+        expect(catalogue).not.toContain(`"name":"${name}"`);
       for (const name of ['rag_read', 'collection_records']) {
         const entry = `"name":"${name}"`;
         if (dialogue) expect(catalogue).toContain(entry);
@@ -340,7 +356,7 @@ it.each([
       });
       if (valid) {
         expect(run).toMatchObject({ ok: true, value: { content: 'Done' } });
-        expect(offered).toEqual([[selectedTool]]);
+        expect(offered).toEqual([selectedTools]);
       } else {
         expect(run).toMatchObject({
           ok: false,

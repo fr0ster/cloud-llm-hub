@@ -303,7 +303,8 @@ describe('AI Core tool corpus across resource groups', () => {
   it.each([
     { resourceGroups: [], usable: false },
     { resourceGroups: ['unrelated'], usable: false },
-    { resourceGroups: ['default'], usable: true },
+    { resourceGroups: ['default'], usable: false },
+    { resourceGroups: ['cloud-llm-hub'], usable: true },
   ])(
     'validates the committed bundle with configured groups $resourceGroups',
     ({ resourceGroups, usable }) => {

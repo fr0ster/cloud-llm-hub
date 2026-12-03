@@ -12,6 +12,7 @@ import {
   SearchHandlersGroup,
   SystemHandlersGroup,
 } from '@mcp-abap-adt/lib/handlers';
+import { AdditionalReadHandlersGroup } from './additional-read-handlers';
 import type { ExpositionLevel } from './exposition';
 import { DATA_TOOL_EXPOSITIONS } from './tool-exposition-map';
 
@@ -30,6 +31,8 @@ export function rawHandlerRegistry(exposition: ExpositionLevel[]) {
     groups.push(
       new ReadOnlyHandlersGroup(context, overriding, new NoDedupStrategy()),
     );
+  if (exposition.includes('readonly'))
+    groups.push(new AdditionalReadHandlersGroup(context));
   groups.push(...high);
   if (exposition.includes('high')) {
     groups.push(new AbapGitHandlersGroup(context));
