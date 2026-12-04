@@ -669,10 +669,11 @@ test.each([
       if (init?.method === 'PUT') {
         if (typeof init.body !== 'string') throw new Error('Missing JSON body');
         if (path.endsWith('/index')) {
-          expect(JSON.parse(init.body)).toEqual({
-            field_name: 'ownerScope',
-            field_schema: 'keyword',
-          });
+          // qdrant-rag 33.2 adds the datetime index its ordered read needs.
+          expect([
+            { field_name: 'ownerScope', field_schema: 'keyword' },
+            { field_name: 'createdAt', field_schema: 'datetime' },
+          ]).toContainEqual(JSON.parse(init.body));
           return Response.json({ result: { status: 'completed' } });
         }
         if (path.endsWith('/points')) {

@@ -14,6 +14,8 @@ const REASONING_EFFORT_PARAMS = [
 // Secrets go through .env → cf set-env (tools/deploy.sh), never through mta.yaml.
 const CARRIED = [
   'LLM_AGENT_CLIENT_HISTORY',
+  'LLM_AGENT_HISTORY_RECENCY_WEIGHT',
+  'LLM_AGENT_HISTORY_RRF_K',
   'LLM_AGENT_PROMPT_CACHING',
   'LLM_AGENT_COORDINATOR_PROMPT_CACHING',
   'LLM_AGENT_PLANNER_PROMPT_CACHING',
@@ -110,6 +112,8 @@ it('every new parameter has a default, so a deployment without it still resolves
   }
   expect(mta.parameters.LLM_AGENT_PROMPT_CACHING).toBe('on');
   expect(mta.parameters.LLM_AGENT_CLIENT_HISTORY).toBe('off');
+  expect(mta.parameters.LLM_AGENT_HISTORY_RECENCY_WEIGHT).toBe('1');
+  expect(mta.parameters.LLM_AGENT_HISTORY_RRF_K).toBe('60');
 });
 
 // Templates no longer set an iteration limit, so the base descriptor must

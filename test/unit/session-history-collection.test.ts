@@ -3,6 +3,8 @@ import {
   type ILlm,
   InMemoryRag,
   InMemoryRagProvider,
+  isRagOrderedReader,
+  isRagScanner,
   type RagCaller,
   RagError,
   TextOnlyEmbedding,
@@ -359,6 +361,7 @@ test('query waits for a pending turn write in its own session', async () => {
 });
 
 test('k counts full turns instead of chunks', async () => {
+  router = new SessionHistoryRouter(provider, { historyRecencyWeight: 0 });
   const answer = 'recall '.repeat(9000);
   await router.recordTurn({
     caller: a,
@@ -502,7 +505,10 @@ test.each([false, true])(
 
 test('turn ranking uses the best chunk score and warns for missing chunks', async () => {
   const warn = jest.fn();
-  router = new SessionHistoryRouter(provider, { log: { warn } });
+  router = new SessionHistoryRouter(provider, {
+    log: { warn },
+    historyRecencyWeight: 0,
+  });
   await router.recordTurn({
     caller: a,
     id: 'long',
@@ -555,13 +561,184 @@ test('turn ranking uses the best chunk score and warns for missing chunks', asyn
   );
   if (!result.ok) throw result.error;
   expect(result.value.map((row) => [row.metadata.turnId, row.score])).toEqual([
-    ['long', 0.9],
-    ['short', 0.8],
+    ['long', 1 / 61],
+    ['short', 1 / 62],
   ]);
   expect(warn).toHaveBeenCalledWith(
     'Session history chunks missing',
     expect.objectContaining({ turnId: 'long', error: 'IncompleteTurn' }),
   );
+});
+
+async function seedRankedTurns(weight?: number, rrfK?: number) {
+  let day = 0;
+  router = new SessionHistoryRouter(provider, {
+    now: () => new Date(Date.UTC(2026, 0, ++day)),
+    historyRecencyWeight: weight,
+    historyRrfK: rrfK,
+  });
+  for (const id of ['old', 'middle', 'new'])
+    expect(
+      await router.recordTurn({
+        caller: a,
+        id,
+        userText: id,
+        assistantText: 'answer',
+      }),
+    ).toBe(true);
+  const opened = await provider.openCollection({
+    name: historyCollectionName(a.sessionId),
+    storeName: historyCollectionName(a.sessionId),
+    scope: 'session',
+    sessionId: a.sessionId,
+  });
+  if (!opened.ok) throw opened.error;
+  const rag = opened.value.rag;
+  if (!isRagScanner(rag) || !isRagOrderedReader(rag))
+    throw new Error('Ordered reader and scanner required');
+  const query = new TextOnlyEmbedding('rank');
+  const result = await rag.query(query, 3, callOptionsFor(a));
+  if (!result.ok) throw result.error;
+  const hits = result.value
+    .map((row) => ({
+      ...row,
+      score:
+        row.metadata.turnId === 'old'
+          ? 0.9
+          : row.metadata.turnId === 'new'
+            ? 0.8
+            : 0.1,
+    }))
+    .sort((left, right) => right.score - left.score);
+  const similarity = jest
+    .spyOn(rag, 'query')
+    .mockImplementation(async (_query, k) => ({
+      ok: true,
+      value: hits.slice(0, k),
+    }));
+  const scan = jest.spyOn(rag, 'scan');
+  const ordered = jest.spyOn(rag, 'readOrdered');
+  const recall = async (k: number, caller = a) => {
+    const result = await router.query(query, k, callOptionsFor(caller));
+    if (!result.ok) throw result.error;
+    return result.value;
+  };
+  return { recall, scan, ordered, similarity, hits, rag };
+}
+
+test('default fusion prefers a recent less similar turn over the old vector leader', async () => {
+  const { recall, scan, ordered } = await seedRankedTurns();
+  const results = await recall(2);
+  expect(results.map((row) => [row.metadata.turnId, row.score])).toEqual([
+    ['new', 1 / 62 + 1 / 61],
+    ['old', 1 / 61],
+  ]);
+  expect(results[0].metadata.createdAt).toBe('2026-01-03T00:00:00.000Z');
+  expect(scan).not.toHaveBeenCalled();
+  expect(ordered).toHaveBeenCalledWith(
+    expect.objectContaining({
+      field: 'createdAt',
+      direction: 'desc',
+      limit: 2,
+      filter: { sessionId: a.sessionId },
+    }),
+    expect.objectContaining({ caller: a, sessionId: a.sessionId }),
+  );
+});
+
+test('zero recency weight preserves similarity order without scanning', async () => {
+  const { recall, scan, ordered } = await seedRankedTurns(0, 10);
+  expect(
+    (await recall(2)).map((row) => [row.metadata.turnId, row.score]),
+  ).toEqual([
+    ['old', 1 / 11],
+    ['new', 1 / 12],
+  ]);
+  expect(scan).not.toHaveBeenCalled();
+  expect(ordered).not.toHaveBeenCalled();
+});
+
+test('configured weight and rank constant apply to both fusion terms', async () => {
+  const { recall } = await seedRankedTurns(2, 10);
+  expect(
+    (await recall(2)).map((row) => [row.metadata.turnId, row.score]),
+  ).toEqual([
+    ['new', 1 / 12 + 2 / 11],
+    ['middle', 2 / 12],
+  ]);
+});
+
+test('recency adds a turn outside similarity top-k and breaks a fused tie newest first', async () => {
+  const { recall } = await seedRankedTurns();
+  const results = await recall(1);
+  expect(results.map((row) => [row.metadata.turnId, row.score])).toEqual([
+    ['new', 1 / 61],
+  ]);
+});
+
+test('recency and similarity terms are combined once per turn; fused ties favor newer turns', async () => {
+  const { recall, similarity, hits } = await seedRankedTurns();
+  // Make the similarity top two exactly the reverse of the recency top two.
+  similarity.mockResolvedValue({
+    ok: true,
+    value: [
+      { ...hits[2], score: 0.9 },
+      { ...hits[1], score: 0.8 },
+    ],
+  });
+  expect(
+    (await recall(2)).map((row) => [row.metadata.turnId, row.score]),
+  ).toEqual([
+    ['new', 1 / 62 + 1 / 61],
+    ['middle', 1 / 61 + 1 / 62],
+  ]);
+});
+
+test('history recency excludes foreign ordered rows and refuses foreign callers', async () => {
+  const { recall, ordered, similarity, rag } = await seedRankedTurns();
+  const page = await rag.readOrdered(
+    {
+      field: 'createdAt',
+      direction: 'desc',
+      limit: 1,
+      filter: { sessionId: a.sessionId },
+    },
+    callOptionsFor(a),
+  );
+  if (!page?.ok) throw new Error('Missing scan page');
+  ordered.mockResolvedValueOnce({
+    ok: true,
+    value: {
+      records: [
+        ...page.value.records,
+        {
+          id: 'foreign',
+          text: 'foreign secret',
+          metadata: {
+            turnId: 'foreign',
+            ownerScope: 'session',
+            sessionId: b.sessionId,
+            createdAt: '2026-12-01T00:00:00.000Z',
+          },
+        },
+      ],
+    },
+  });
+  expect((await recall(1)).map((row) => row.metadata.turnId)).toEqual(['new']);
+  ordered.mockClear();
+  similarity.mockClear();
+  expect(await recall(5, { ...a, userId: 'foreign-user' })).toEqual([]);
+  expect(await recall(5, b)).toEqual([]);
+  expect(ordered).not.toHaveBeenCalled();
+  expect(similarity).not.toHaveBeenCalled();
+});
+
+test.each([0, -1])('k=%s does not query or scan history', async (k) => {
+  const { recall, scan, ordered, similarity } = await seedRankedTurns();
+  expect(await recall(k)).toEqual([]);
+  expect(ordered).not.toHaveBeenCalled();
+  expect(scan).not.toHaveBeenCalled();
+  expect(similarity).not.toHaveBeenCalled();
 });
 
 test('a backend write can re-enter history for its own session', async () => {
@@ -640,4 +817,204 @@ test('the router embeds text-only vector queries once with scoped options', asyn
     'fact',
     expect.objectContaining({ sessionId: a.sessionId }),
   );
+});
+
+test('newest-k reads only enough ordered records for distinct turns, not all 1001 turns', async () => {
+  const rag = new InMemoryRag();
+  let tick = 0;
+  router = new SessionHistoryRouter(historyTestProvider(rag), {
+    now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)),
+  });
+  for (let index = 0; index < 1000; index++) {
+    expect(
+      await router.recordTurn({
+        caller: a,
+        id: `turn-${index}`,
+        userText: 'old',
+        assistantText: 'answer',
+      }),
+    ).toBe(true);
+  }
+  const long = 'newest answer'.repeat(1500);
+  expect(
+    await router.recordTurn({
+      caller: a,
+      id: 'newest',
+      userText: 'new',
+      assistantText: long,
+    }),
+  ).toBe(true);
+  const scan = jest.spyOn(rag, 'scan');
+  const original = rag.readOrdered.bind(rag);
+  const recordIds: string[] = [];
+  const ordered = jest
+    .spyOn(rag, 'readOrdered')
+    .mockImplementation(async (params, options) => {
+      const page = await original(params, options);
+      if (page.ok)
+        recordIds.push(
+          ...page.value.records.map((row) => String(row.metadata.turnId)),
+        );
+      return page;
+    });
+  jest.spyOn(rag, 'query').mockResolvedValue({ ok: true, value: [] });
+  const hits = await router.query(
+    new TextOnlyEmbedding('irrelevant'),
+    2,
+    callOptionsFor(a),
+  );
+  if (!hits.ok) throw hits.error;
+  expect(hits.value.map((row) => row.metadata.turnId)).toEqual([
+    'newest',
+    'turn-999',
+  ]);
+  expect(hits.value[0].text).toContain(long);
+  expect(scan).not.toHaveBeenCalled();
+  expect(ordered.mock.calls.length).toBeGreaterThan(1);
+  expect(recordIds.length).toBeLessThan(10);
+  expect(new Set(recordIds)).toEqual(new Set(['newest', 'turn-999']));
+});
+
+test('ordered reads are required rather than falling back to scans', async () => {
+  const rag = new InMemoryRag();
+  router = new SessionHistoryRouter(historyTestProvider(rag));
+  await router.recordTurn({
+    caller: a,
+    userText: 'question',
+    assistantText: 'answer',
+  });
+  Object.defineProperty(rag, 'readOrdered', { value: undefined });
+  const scan = jest.spyOn(rag, 'scan');
+  const result = await router.query(
+    new TextOnlyEmbedding('question'),
+    1,
+    callOptionsFor(a),
+  );
+  expect(result.ok).toBe(false);
+  if (!result.ok)
+    expect(result.error.message).toContain('requires ordered reads');
+  await expect(
+    router.readTurnsPage(callOptionsFor(a), undefined, () => true),
+  ).rejects.toThrow('requires ordered reads');
+  expect(scan).not.toHaveBeenCalled();
+});
+
+test('chronological pages preserve chunked turns and time, advancing even for oversized turns', async () => {
+  const rag = new InMemoryRag();
+  let date = '2026-01-03T00:00:00.000Z';
+  router = new SessionHistoryRouter(historyTestProvider(rag), {
+    now: () => new Date(date),
+  });
+  const longUser = 'quoted " user \n'.repeat(1500);
+  const longAssistant = 'answer " \n'.repeat(2000);
+  await router.recordTurn({
+    caller: a,
+    id: 'third',
+    userText: 'third',
+    assistantText: 'last',
+  });
+  date = '2026-01-01T00:00:00.000Z';
+  await router.recordTurn({
+    caller: a,
+    id: 'first',
+    userText: 'first',
+    assistantText: 'old',
+  });
+  date = '2026-01-02T00:00:00.000Z';
+  await router.recordTurn({
+    caller: a,
+    id: 'second',
+    userText: longUser,
+    assistantText: longAssistant,
+  });
+  await router.recordTurn({
+    caller: b,
+    id: 'foreign',
+    userText: 'secret',
+    assistantText: 'secret',
+  });
+  const scan = jest.spyOn(rag, 'scan');
+  const read = (cursor?: string) =>
+    router.readTurnsPage(
+      callOptionsFor(a),
+      cursor,
+      (page) => JSON.stringify(JSON.stringify(page)).length < 500,
+    );
+  const first = await read();
+  expect(first.turns).toEqual([
+    {
+      id: 'first',
+      userText: 'first',
+      assistantText: 'old',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+  ]);
+  expect(first.next).toBeDefined();
+  await expect(
+    router.readTurnsPage(callOptionsFor(b), first.next, () => true),
+  ).rejects.toThrow();
+  await expect(
+    router.readTurnsPage(
+      callOptionsFor({ ...a, userId: 'intruder', isAdmin: true }),
+      first.next,
+      () => true,
+    ),
+  ).rejects.toThrow('access denied');
+  await expect(
+    router.readTurnsPage(
+      { ...callOptionsFor(a), sessionId: b.sessionId },
+      first.next,
+      () => true,
+    ),
+  ).rejects.toThrow('access denied');
+  const second = await read(first.next);
+  expect(second.turns).toEqual([
+    {
+      id: 'second',
+      userText: longUser,
+      assistantText: longAssistant,
+      createdAt: '2026-01-02T00:00:00.000Z',
+    },
+  ]);
+  expect(second.next).toBeDefined();
+  expect(second.next).not.toBe(first.next);
+  const third = await read(second.next);
+  expect(third).toEqual({
+    turns: [
+      {
+        id: 'third',
+        userText: 'third',
+        assistantText: 'last',
+        createdAt: '2026-01-03T00:00:00.000Z',
+      },
+    ],
+  });
+  expect(scan).not.toHaveBeenCalled();
+});
+
+test('ordered history reads reject incomplete turns instead of returning partial text', async () => {
+  const rag = new InMemoryRag();
+  router = new SessionHistoryRouter(historyTestProvider(rag));
+  expect(
+    await router.recordTurn({
+      caller: a,
+      id: 'seed',
+      userText: 'seed',
+      assistantText: 'seed',
+    }),
+  ).toBe(true);
+  expect(
+    await router.recordTurn({
+      caller: a,
+      id: 'long',
+      userText: 'q',
+      assistantText: 'answer'.repeat(3000),
+    }),
+  ).toBe(true);
+  const writer = rag.writer();
+  const removed = await writer.deleteByIdRaw('long:chunk:00000001');
+  expect(removed).toEqual({ ok: true, value: true });
+  await expect(
+    router.readTurnsPage(callOptionsFor(a), undefined, () => true),
+  ).rejects.toThrow('Incomplete session history turn');
 });

@@ -759,7 +759,7 @@ destination }`, `execute_step({ session, task, destination?, worker? })` runs in
 `session_close({ session })` closes it. Errors come back as tool errors with the
 codes above.
 
-Agent MCP lists 25 tools: the thirteen RAG tools, `list_destinations`,
+Agent MCP lists 26 tools: the fourteen RAG tools, `list_destinations`,
 `session_open`, `session_close`, `execute_step`, and these eight orchestration tools.
 The former plan tool names `get_plan` and `update_plan` are now `plan_get` and
 `plan_update`; no aliases are registered.
@@ -807,7 +807,7 @@ described above. For a multi-model tool result, use the entries in `usage.models
 Tool and worker usage is recorded on channel `mcp-agent` with the request trace
 and session identity.
 
-All channels share the same thirteen RAG tools. The five content/collection writes below
+All channels share the same fourteen RAG tools. The five content/collection writes below
 use strict objects and accept an optional nonempty `session` argument. A live,
 caller-owned session is required even for user collections. Key precedence is
 `session`, then `x-clh-session`; cookies never select long sessions. Obtain the key with
@@ -856,7 +856,7 @@ resolver: bare knowledge names resolve only within the caller's private namespac
 and a global knowledge name alone returns 404 even for admins. Search retains
 exact registry-id lookup. Internal planner, executor, dialogue and
 all coordinators use the same catalogue and executor. Checker/verdict and read-only
-profiles receive only `rag_search`, `rag_read`, `collections_list`, and `collection_records`;
+profiles receive only `rag_search`, `rag_read`, `session_history_read`, `collections_list`, and `collection_records`;
 profile allow/deny and parent ceilings apply to every listing and execution.
 
 Schema violations (missing fields, wrong types, invalid scope, extra fields, or empty required strings) are rejected by the MCP SDK before the callback as text errors with `isError: true`; they are not measured. Semantic errors, including the 10 MiB argument limit and reserved logical names, return structured errors with `structuredContent.result` from the measured callback.
@@ -898,6 +898,7 @@ use the same id/name resolver and ownership checks as the REST API.
 |---|---|
 | `rag_search` | `{ query, collections?, k? }`; returns `{ hits: [{ collection, id, title?, text, score? }], unavailable?: [{ collection, error }] }`. Searches only collections enabled for the session; `collections` only narrows that set (an empty list searches none). `k` defaults to 8 across collections. Every hit contains the full record text. Each unavailable collection contributes a complete error note. |
 | `rag_read` | `{ collection, id, offset?, limit? }`; returns `{ id, offset, total, next?, text, attributes }`. Character offsets start at zero; limit defaults to 32,000, maximum 32,000; the existing tool-result character cap still applies. Within an agent loop, unchanged pages whose original round remains in the context window return `{ id, offset, total, alreadyRead: true, note }`. Pointer responses do not refresh that round; expired pages and changed records return full text. `next` is absent at the end. |
+| `session_history_read` | `{ cursor? }`; returns `{ turns: [{ id, userText, assistantText, createdAt }], next? }`. Read the caller's completed session turns oldest first using complete-turn pages sized by the serialized tool response; an oversized turn is returned intact. Pass `next` as `cursor` until absent. No total read limit or cross-session cursor reuse. |
 | `collections_list` | `{}`; returns `{ collections: [{ id, name, scope, enabled, defaultEnabled, documents }] }`, including effective session enablement. |
 | `collection_set_enabled` | `{ collection, enabled }`; sets a persisted session override, leaving the collection default and other sessions unchanged. |
 | `collection_records` | `{ collection, offset?, limit? }`; returns `{ total, records: [{ id, title?, source?, attributes: { enabled } }] }`. Record offset defaults to zero, limit to 50, maximum 200. |
@@ -1367,7 +1368,7 @@ keep their snapshots. Agents collections never participate in knowledge context.
 
 Create the target explicitly with `collection_create({ name: "result", scope: "user" })`, then call `record_add({ collection: "result", record: "tech-spec", text: "..." })`. Use user scope for durable results and session scope only for scratch. `record` is the optional stable physical ID; omission generates a UUID. Add is create-only: `RECORD_EXISTS` (409) requires reading the existing record and using `record_update({ collection, record, text })`. Read back with paged `collection_records` and `rag_read` using actual IDs; verify count and scope. Retire reversibly with `record_set_enabled({ collection, id, enabled: false })`; use `record_delete({ collection, record })` only for explicit permanent removal. Updates preserve ID and metadata but add no correction reason, audit history or supersede chain. Disabling does not free an ID. A live owned long session is required for every RAG call.
 
-Plain OpenAI and Anthropic chat clients must open a live caller-owned long session with `POST /v1/session` and bind its returned key with the top-level string body field `session` or `x-clh-session`, in that precedence order. Cookies never select a long session. The body field is validated and removed before forwarding upstream; invalid types return 400 and unknown, closed or foreign keys return `SESSION_NOT_FOUND`, as with the header. All thirteen RAG tools stay listed but return `SESSION_REQUIRED` without that session. WebUI sends `x-clh-tool-results: summary` on chat requests to receive compact `: tool-result` SSE comments (identifiers, counts and error codes, plus `rag_search.query` truncated to 200 characters and `rag_read.offset` / `limit` arguments; without returned texts or error messages). The header value is case-insensitive; absent or other values emit no tool-result comments, including dialogue follow-up streams. WebUI executes RAG on the server and renders server tool results; browsers must not dispatch them again. Removed tool names in client tool definitions, forced choices or calls return 400 with migration guidance; REST tool dispatch returns 404. Cross-instance `RECORD_EXISTS` protection is not atomic: providers offer upsert without conditional insert; serialization applies within one process.
+Plain OpenAI and Anthropic chat clients must open a live caller-owned long session with `POST /v1/session` and bind its returned key with the top-level string body field `session` or `x-clh-session`, in that precedence order. Cookies never select a long session. The body field is validated and removed before forwarding upstream; invalid types return 400 and unknown, closed or foreign keys return `SESSION_NOT_FOUND`, as with the header. All fourteen RAG tools stay listed but return `SESSION_REQUIRED` without that session. WebUI sends `x-clh-tool-results: summary` on chat requests to receive compact `: tool-result` SSE comments (identifiers, counts and error codes, plus `rag_search.query` truncated to 200 characters and `rag_read.offset` / `limit` arguments; without returned texts or error messages). The header value is case-insensitive; absent or other values emit no tool-result comments, including dialogue follow-up streams. WebUI executes RAG on the server and renders server tool results; browsers must not dispatch them again. Removed tool names in client tool definitions, forced choices or calls return 400 with migration guidance; REST tool dispatch returns 404. Cross-instance `RECORD_EXISTS` protection is not atomic: providers offer upsert without conditional insert; serialization applies within one process.
 
 ### Source trust: agent MCP and RAG REST
 

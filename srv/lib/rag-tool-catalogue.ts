@@ -93,6 +93,16 @@ export const ragMcpSchemas = {
         'Number of text characters to return from offset (a page size, not a line or record count). Omit it to get the default page; continue from next.',
       ),
   }),
+  session_history_read: z
+    .object({
+      session,
+      cursor: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Opaque next cursor from the previous page'),
+    })
+    .strict(),
   collections_list: z.object({ session }),
   collection_set_enabled: z.object({ session, collection, enabled }),
   collection_records: z.object({
@@ -121,6 +131,9 @@ const sessionName = logicalName.describe(
 );
 export const workerRagSchemas = {
   ...ragMcpSchemas,
+  session_history_read: ragMcpSchemas.session_history_read.omit({
+    session: true,
+  }),
   collection_create: z.object({ name: sessionName }).strict(),
   record_add: ragMcpSchemas.record_add
     .omit({ session: true })
@@ -135,6 +148,9 @@ export const workerRagSchemas = {
 };
 export const coordinatorRagSchemas = {
   ...ragMcpSchemas,
+  session_history_read: ragMcpSchemas.session_history_read.omit({
+    session: true,
+  }),
   rag_read: ragMcpSchemas.rag_read
     .omit({ session: true })
     .extend({ collection: collectionAddress })
@@ -193,6 +209,7 @@ export function ragDescription(
   name: RagMcpTool,
   role?: 'worker' | 'coordinator',
 ) {
+  if (name === 'session_history_read') return ragDescriptions[name];
   if (role === 'coordinator')
     return name === 'rag_persist'
       ? 'Copy from an explicit session address to an explicit user address, creating the target. Omitted records selects all enabled records; idempotent by record id.'
@@ -232,6 +249,7 @@ export const ragToolNames: RagMcpTool[] = [
   'record_delete',
   'rag_search',
   'rag_read',
+  'session_history_read',
   'collections_list',
   'collection_set_enabled',
   'collection_records',
@@ -266,6 +284,8 @@ export const ragDescriptions: Record<RagMcpTool, string> = {
     'Search enabled RAG collections, optionally narrowed by collections. Return up to k hits with full record text and a note for every unavailable collection.',
   rag_read:
     'Read one RAG record by exact id, paged by characters: omit limit for a full page and follow next until it is absent. Disabled content exposes attributes and a reason only.',
+  session_history_read:
+    "Read the whole current session conversation in chronological order: every user and assistant turn with its time. The Relevant History in your prompt is only a selection of turns, so an answer that depends on the whole conversation or its order (what was asked first, everything done, a summary) is wrong without this read. Start with {} and pass next as cursor until next is absent. Only the caller's own session is read.",
   collections_list:
     'List readable collections and their effective session enablement. Supply {} when using the current session.',
   collection_set_enabled:
@@ -291,6 +311,7 @@ const ragToolEffects = {
   record_delete: 'knowledge',
   rag_search: 'read',
   rag_read: 'read',
+  session_history_read: 'read',
   collections_list: 'read',
   collection_set_enabled: 'knowledge',
   collection_records: 'read',

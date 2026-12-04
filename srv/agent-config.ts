@@ -309,6 +309,9 @@ export interface AgentConfig {
 
     /** Max recent consumer messages when client history is on; ignored when off. */
     historyRecencyWindow?: number;
+    /** Weighted reciprocal rank fusion settings for stored session turns. */
+    historyRecencyWeight?: number;
+    historyRrfK?: number;
     /** Client dialogue policy; omission defaults to current turn only. */
     clientHistory?: ClientHistory;
 
@@ -650,6 +653,20 @@ export function parseDestinationConfig(
  */
 let warnedClusterStrategy = false;
 export function loadAgentConfig(): AgentConfig {
+  const historyRetrievalFile:
+    | { recencyWeight?: number | string; rrfK?: number | string }
+    | undefined = cds.env?.historyRetrieval;
+  const historyRecencyWeight = parseHistoryRankingNumber(
+    'LLM_AGENT_HISTORY_RECENCY_WEIGHT',
+    process.env.LLM_AGENT_HISTORY_RECENCY_WEIGHT ??
+      historyRetrievalFile?.recencyWeight,
+    1,
+  );
+  const historyRrfK = parseHistoryRankingNumber(
+    'LLM_AGENT_HISTORY_RRF_K',
+    process.env.LLM_AGENT_HISTORY_RRF_K ?? historyRetrievalFile?.rrfK,
+    60,
+  );
   const toolRetrievalFile: { strategy?: string; model?: string } | undefined =
     cds.env?.toolRetrieval;
   const toolRetrieval = parseToolRetrievalConfig(
@@ -812,6 +829,8 @@ export function loadAgentConfig(): AgentConfig {
       maxToolCalls: parseMaxToolCalls(),
       ragType,
       historyRecencyWindow,
+      historyRecencyWeight,
+      historyRrfK,
       clientHistory: configuredClientHistory(),
       ragQueryK,
       toolSelection: parseToolSelection(process.env.LLM_AGENT_TOOLS_SELECTION),
@@ -863,6 +882,8 @@ export function loadAgentConfig(): AgentConfig {
     ragType: config.agent.ragType,
     clientHistory: config.agent.clientHistory,
     historyRecencyWindow: config.agent.historyRecencyWindow ?? 'unlimited',
+    historyRecencyWeight,
+    historyRrfK,
     gatekeeper: describeGatekeeperConfig(gatekeeper),
     ragBackends: config.rag.backends,
     embedder: config.rag.embedder?.kind,
@@ -1029,6 +1050,26 @@ export function parseMaxToolCalls(
 ): number | undefined {
   const value = configuredLimit('LLM_AGENT_MAX_TOOL_CALLS', env);
   return value === 'off' ? undefined : value;
+}
+
+function parseHistoryRankingNumber(
+  name: string,
+  raw: string | number | undefined,
+  fallback: number,
+): number {
+  if (raw === undefined) return fallback;
+  const value =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' &&
+          /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim())
+        ? Number(raw)
+        : Number.NaN;
+  if (!Number.isFinite(value) || value < 0)
+    throw new BuildValidationError(
+      `Invalid ${name}: expected a finite nonnegative number`,
+    );
+  return value;
 }
 
 function dialogueWaitLimit(name: string): number | undefined {

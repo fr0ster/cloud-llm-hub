@@ -36,6 +36,9 @@ export function capToolResult(
   toolName?: string,
   logToolName = true,
 ): { result: McpToolResult; rejection?: ToolResultRejection } {
+  // History pages are already sized by their complete serialized response.
+  // A single whole turn can exceed the page budget and must remain readable.
+  if (toolName === 'session_history_read' && !result.isError) return { result };
   if (toolName && isUserMcpName(toolName)) return { result };
   maxChars = sessionToolResultMaxChars(maxChars);
   if (maxChars === 0) return { result };

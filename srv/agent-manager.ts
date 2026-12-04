@@ -1686,6 +1686,7 @@ let sharedHistoryRag: SessionHistoryRouter | undefined;
 
 export function getSharedHistoryRag(): SessionHistoryRouter {
   if (sharedHistoryRag) return sharedHistoryRag;
+  const config = getAgentConfig();
   const kind = getProviders().stores.backendOf('session');
   const provider = isPersistentKind(kind)
     ? historyProvider(kind)
@@ -1694,7 +1695,9 @@ export function getSharedHistoryRag(): SessionHistoryRouter {
       );
   const embedding = getProviders().embedding;
   sharedHistoryRag = new SessionHistoryRouter(provider, {
-    storeUrl: kind === 'qdrant' ? getAgentConfig().rag.qdrant?.url : undefined,
+    storeUrl: kind === 'qdrant' ? config.rag.qdrant?.url : undefined,
+    historyRecencyWeight: config.agent.historyRecencyWeight,
+    historyRrfK: config.agent.historyRrfK,
     queryEmbedder: embedding ? agentQueryEmbedder(embedding) : undefined,
     embedderFp:
       embedding && isPersistentKind(kind)
@@ -1703,7 +1706,7 @@ export function getSharedHistoryRag(): SessionHistoryRouter {
     storageBackend: kind,
     trustResolver: () => resolverFor(getCollectionRegistry()),
     log: cds.log('session-history'),
-    storePrefix: storePrefixFor(kind, getAgentConfig().rag.qdrant?.prefix),
+    storePrefix: storePrefixFor(kind, config.rag.qdrant?.prefix),
   });
   initSessionHistoryRouter(sharedHistoryRag);
   return sharedHistoryRag;
@@ -3250,6 +3253,9 @@ function destinationToolCandidateAllowed(
   );
 }
 
+const SESSION_HISTORY_GUIDANCE =
+  "Relevant History is a selection of this session's turns by relevance and recency, shown oldest first with times. When statements in it conflict, the newer one takes priority. For questions about the whole conversation (what was asked first, everything we did, or a summary), read the full history in order using session_history_read, following next until absent.";
+
 /**
  * Shared builder configuration for destination-bound SmartAgents — the tool
  * loop, tool RAG, skills pool, MCP tools, and resilience/caching knobs common
@@ -3288,7 +3294,12 @@ export async function configureDestinationAgentBuilder(
     ? userMcpClient(role)
     : undefined;
   const system = await appendBaseSkills(
-    [opts?.systemPrompt, SAP_READ_GUIDANCE, sessionTools && userMcpDataPrompt]
+    [
+      opts?.systemPrompt,
+      SAP_READ_GUIDANCE,
+      SESSION_HISTORY_GUIDANCE,
+      sessionTools && userMcpDataPrompt,
+    ]
       .filter(Boolean)
       .join('\n'),
     skillsPool,
@@ -3463,7 +3474,12 @@ export async function buildPlannerAgent(
   ).mainLlm;
   const roleResolver = resolverFor(getCollectionRegistry());
   const skillsPool = buildSkillsPool({ resolver: () => roleResolver });
-  const system = await appendBaseSkills(systemPrompt, skillsPool);
+  const system = await appendBaseSkills(
+    authorClient
+      ? systemPrompt
+      : `${systemPrompt}\n${SESSION_HISTORY_GUIDANCE}`,
+    skillsPool,
+  );
   const plannerClient =
     authorClient ??
     new DialogueRagMcpClient(coordinatorToolsClient(), undefined, true);
@@ -4455,6 +4471,7 @@ export async function buildLlmOnlyAgent(
           why === 'waiting'
             ? 'Say plainly that the hub is waiting for SAP destinations, and that full functionality (ABAP tools) needs at least one SAP destination added to the BTP subaccount — it is picked up automatically once it exists.'
             : 'Say plainly that the SAP destination exists but cannot be reached right now, and that its connectivity (the destination, the Cloud Connector) needs checking — do not suggest adding a destination.',
+          SESSION_HISTORY_GUIDANCE,
           "Respond in the user's language. Code and object names always in English.",
         ].join('\n'),
         // Base skill tags follow the deployment's configured trust defaults.

@@ -226,7 +226,11 @@ function mockMainModel() {
   return { main, offered };
 }
 
-const selectedTools = ['GetTableContents', ...envelopeNames].map((name) =>
+const selectedTools = [
+  'GetTableContents',
+  ...envelopeNames,
+  'session_history_read',
+].map((name) =>
   expect.objectContaining({ function: expect.objectContaining({ name }) }),
 );
 
@@ -289,6 +293,7 @@ it.each([
       const catalogue = select.mock.calls[0][0][1].content;
       expect(catalogue).toContain(JSON.stringify(sapTools[0]));
       expect(catalogue).not.toContain('"name":"rag_search"');
+      expect(catalogue).not.toContain('"name":"session_history_read"');
       expect(catalogue).not.toContain('"name":"submit_verdict"');
       for (const name of envelopeNames)
         expect(catalogue).not.toContain(`"name":"${name}"`);

@@ -1,3 +1,4 @@
+import cds from '@sap/cds';
 import {
   clearAgentConfig,
   loadAgentConfig,
@@ -302,4 +303,66 @@ describe.each([
       expect(() => loadAgentConfig()).toThrow(name);
     },
   );
+});
+
+describe('history ranking configuration', () => {
+  const originalFile = cds.env.historyRetrieval;
+  const names = ['LLM_AGENT_HISTORY_RECENCY_WEIGHT', 'LLM_AGENT_HISTORY_RRF_K'];
+  const saved = { ...process.env };
+  beforeEach(() => {
+    process.env = { ...saved };
+    for (const name of names) delete process.env[name];
+    cds.env.historyRetrieval = undefined;
+    clearAgentConfig();
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+    cds.env.historyRetrieval = originalFile;
+    clearAgentConfig();
+  });
+
+  it('uses default weights and rank constant', () => {
+    expect(loadAgentConfig().agent).toMatchObject({
+      historyRecencyWeight: 1,
+      historyRrfK: 60,
+    });
+  });
+
+  it('resolves file and environment settings in increasing precedence', () => {
+    cds.env.historyRetrieval = { recencyWeight: 2.5, rrfK: 20 };
+    expect(loadAgentConfig().agent).toMatchObject({
+      historyRecencyWeight: 2.5,
+      historyRrfK: 20,
+    });
+    process.env.LLM_AGENT_HISTORY_RECENCY_WEIGHT = '0';
+    process.env.LLM_AGENT_HISTORY_RRF_K = '40';
+    expect(loadAgentConfig().agent).toMatchObject({
+      historyRecencyWeight: 0,
+      historyRrfK: 40,
+    });
+  });
+
+  it.each(names)('rejects invalid values for %s at startup', (name) => {
+    for (const raw of [
+      '-1',
+      '',
+      '   ',
+      'NaN',
+      'Infinity',
+      '1e999',
+      '0x10',
+      '0.5junk',
+    ]) {
+      process.env[name] = raw;
+      expect(() => loadAgentConfig()).toThrow(BuildValidationError);
+      expect(() => loadAgentConfig()).toThrow(name);
+    }
+  });
+
+  it('rejects an invalid CAP file setting', () => {
+    cds.env.historyRetrieval = { recencyWeight: -1 };
+    expect(() => loadAgentConfig()).toThrow('LLM_AGENT_HISTORY_RECENCY_WEIGHT');
+    cds.env.historyRetrieval = { rrfK: 'invalid' };
+    expect(() => loadAgentConfig()).toThrow('LLM_AGENT_HISTORY_RRF_K');
+  });
 });

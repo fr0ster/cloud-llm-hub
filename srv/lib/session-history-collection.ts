@@ -11,12 +11,14 @@ import {
   type IRagBackendWriter,
   type IRagEditor,
   type IRagProvider,
+  isRagOrderedReader,
   isRagScanner,
   matchesRagIdentity,
   OrphanStoreError,
   type RagCaller,
   RagError,
   type RagMetadata,
+  type RagOrderedReadParams,
   type RagResult,
   type RagScanRecord,
   type Result,
@@ -61,6 +63,11 @@ export function historyCollectionName(sessionId: string): string {
 
 /** `created`: this call made the collection, so it starts empty. */
 type Handles = { rag: IRag; editor: IRagEditor; created?: true };
+
+export interface SessionHistoryPage {
+  turns: StoredTurn[];
+  next?: string;
+}
 
 interface QueuedTurn {
   caller: RagCaller;
@@ -159,6 +166,8 @@ export interface SessionHistoryRouterOptions {
   storageBackend?: string;
   storePrefix?: string;
   maxTurns?: number;
+  historyRecencyWeight?: number;
+  historyRrfK?: number;
   now?: () => Date;
   clock?: () => number;
   trustResolver?: () => TrustResolver;
@@ -402,6 +411,7 @@ export class SessionHistoryRouter implements IRag, IRagEditor {
     k: number,
     options?: CallOptions,
   ): Promise<Result<RagResult[], RagError>> {
+    if (k <= 0) return { ok: true, value: [] };
     const caller = await this.caller(options);
     if (!caller) return { ok: true, value: [] };
     if (!this.writeContext.getStore()?.has(caller.sessionId)) {
@@ -411,6 +421,11 @@ export class SessionHistoryRouter implements IRag, IRagEditor {
     const opened = await this.open(caller.sessionId, false);
     if (!opened.ok) return opened;
     if (!opened.value) return { ok: true, value: [] };
+    if (!isRagOrderedReader(opened.value.rag))
+      return {
+        ok: false,
+        error: new RagError('Session history store requires ordered reads'),
+      };
     const scoped = this.scoped(caller, options);
     const queryEmbedding = this.options.queryEmbedder
       ? new FallbackQueryEmbedding(
@@ -422,7 +437,6 @@ export class SessionHistoryRouter implements IRag, IRagEditor {
     const identity = ragIdentityFilter(scoped);
     const turns = new Map<string, RagResult>();
     let size = k;
-    if (k <= 0) return { ok: true, value: [] };
     while (true) {
       const result = await opened.value.rag.query(queryEmbedding, size, scoped);
       if (!result.ok) return result;
@@ -436,10 +450,65 @@ export class SessionHistoryRouter implements IRag, IRagEditor {
       if (turns.size >= k || result.value.length < size) break;
       size *= 2;
     }
-    const value: RagResult[] = [];
-    for (const [turnId, best] of [...turns]
+    const recencyWeight = this.options.historyRecencyWeight ?? 1;
+    const rrfK = this.options.historyRrfK ?? 60;
+    const candidates = new Map<string, RagResult>();
+    const similar = [...turns]
       .sort((a, b) => b[1].score - a[1].score)
-      .slice(0, k)) {
+      .slice(0, k);
+    for (const [index, [id, row]] of similar.entries())
+      candidates.set(id, { ...row, score: 1 / (rrfK + index + 1) });
+
+    if (recencyWeight > 0) {
+      const recent = new Map<string, RagScanRecord>();
+      try {
+        let cursor: string | undefined;
+        do {
+          const page = await this.orderedRows(
+            opened.value.rag,
+            {
+              field: 'createdAt',
+              direction: 'desc',
+              limit: k - recent.size,
+              cursor,
+            },
+            scoped,
+          );
+          for (const row of page.records) {
+            if (!matchesRagIdentity(row.metadata, identity)) continue;
+            const id = row.metadata.turnId ?? row.id;
+            if (typeof id !== 'string' || recent.has(id)) continue;
+            recent.set(id, row);
+          }
+          cursor = page.nextCursor;
+        } while (recent.size < k && cursor !== undefined);
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof RagError ? error : new RagError(String(error)),
+        };
+      }
+      for (const [index, [id, row]] of [...recent].entries()) {
+        const previous = candidates.get(id);
+        candidates.set(id, {
+          ...(previous ?? row),
+          score: (previous?.score ?? 0) + recencyWeight / (rrfK + index + 1),
+        });
+      }
+    }
+
+    const ranked = [...candidates];
+    if (recencyWeight > 0)
+      ranked.sort(
+        (a, b) =>
+          b[1].score - a[1].score ||
+          String(b[1].metadata.createdAt ?? '').localeCompare(
+            String(a[1].metadata.createdAt ?? ''),
+          ),
+      );
+    const value: RagResult[] = [];
+    for (const [turnId, best] of ranked.slice(0, k)) {
       const count =
         typeof best.metadata.chunkCount === 'number'
           ? best.metadata.chunkCount
@@ -465,7 +534,11 @@ export class SessionHistoryRouter implements IRag, IRagEditor {
           error: 'IncompleteTurn',
         });
       const turn = assembleTurns(rows)[0];
-      if (!turn) value.push(this.trustedRow(best));
+      // The query's RagResult.score is the fused RRF score, not vector similarity.
+      if (!turn)
+        value.push(
+          this.trustedRow({ ...best, metadata: { ...best.metadata, turnId } }),
+        );
       if (turn)
         value.push(
           this.trustedRow({
@@ -872,6 +945,112 @@ export class SessionHistoryRouter implements IRag, IRagEditor {
     return outcomes.every(Boolean);
   }
 
+  private async orderedRows(
+    rag: IRag,
+    params: RagOrderedReadParams,
+    scoped: CallOptions,
+  ) {
+    if (!isRagOrderedReader(rag))
+      throw new RagError('Session history store requires ordered reads');
+    const page = await rag.readOrdered(
+      {
+        ...params,
+        filter: { sessionId: scoped.sessionId },
+      },
+      scoped,
+    );
+    if (!page.ok) throw page.error;
+    if (
+      page.value.nextCursor !== undefined &&
+      page.value.nextCursor === params.cursor
+    )
+      throw new RagError('History ordered read did not advance');
+    return page.value;
+  }
+
+  /** Page only complete turns. The opaque continuation is the store cursor
+   * immediately after the last delivered turn, never a client-selected scope. */
+  async readTurnsPage(
+    options: CallOptions,
+    cursor: string | undefined,
+    fits: (page: SessionHistoryPage) => boolean,
+  ): Promise<SessionHistoryPage> {
+    const caller = await this.caller(options);
+    if (!caller) throw new RagError('Session history access denied');
+    if (!this.writeContext.getStore()?.has(caller.sessionId)) {
+      await this.waitForTurns(caller.sessionId, options.signal);
+      await Promise.allSettled(this.pending.get(caller.sessionId) ?? []);
+    }
+    const opened = await this.open(caller.sessionId, false, options.signal);
+    if (!opened.ok) throw opened.error;
+    if (!opened.value) {
+      if (cursor !== undefined) throw new RagError('Invalid history cursor');
+      return { turns: [] };
+    }
+    const rag = opened.value.rag;
+    const scoped = this.scoped(caller, options);
+    const identity = ragIdentityFilter(scoped);
+    const turns: StoredTurn[] = [];
+    const read = (limit: number, cursor?: string) =>
+      this.orderedRows(
+        rag,
+        {
+          field: 'createdAt',
+          direction: 'asc',
+          limit,
+          cursor,
+        },
+        scoped,
+      );
+    while (true) {
+      const before = cursor;
+      const page = await read(1, cursor);
+      cursor = page.nextCursor;
+      const first = page.records[0];
+      if (!first || !matchesRagIdentity(first.metadata, identity)) {
+        if (cursor === undefined) return { turns };
+        continue;
+      }
+      const turnId = first.metadata.turnId ?? first.id;
+      const count =
+        typeof first.metadata.chunkCount === 'number'
+          ? first.metadata.chunkCount
+          : 1;
+      const rows = [first];
+      // Chunks have the same timestamp and a common turn-id prefix with
+      // zero-padded indices, hence are contiguous in ascending store order.
+      while (rows.length < count && cursor !== undefined) {
+        const rest = await read(count - rows.length, cursor);
+        cursor = rest.nextCursor;
+        for (const row of rest.records) {
+          if (
+            !matchesRagIdentity(row.metadata, identity) ||
+            row.metadata.turnId !== turnId
+          )
+            throw new RagError('Incomplete session history turn');
+          rows.push(row);
+        }
+      }
+      if (
+        rows.length !== count ||
+        (count > 1 &&
+          rows.some((row, index) => row.metadata.chunkIndex !== index))
+      )
+        throw new RagError('Incomplete session history turn');
+      const turn = assembleTurns(rows, true)[0];
+      if (!turn) throw new RagError('Invalid session history turn');
+      const candidate = {
+        turns: [...turns, turn],
+        ...(cursor === undefined ? {} : { next: cursor }),
+      };
+      // A single turn is indivisible. Return it in full even when it exceeds
+      // the normal page budget rather than rejecting or truncating it.
+      if (turns.length && !fits(candidate)) return { turns, next: before };
+      turns.push(turn);
+      if (cursor === undefined) return { turns };
+    }
+  }
+
   private async rows(sessionId: string, rag: IRag, options?: CallOptions) {
     if (!isRagScanner(rag)) throw new RagError('History cannot scan');
     const rows: { id: string; text: string; metadata: RagMetadata }[] = [];
@@ -1256,6 +1435,7 @@ export async function migrateSharedHistory(
 
 function assembleTurns(
   rows: { id: string; text: string; metadata: RagMetadata }[],
+  strict = false,
 ): StoredTurn[] {
   const turns = new Map<string, StoredTurn>();
   for (const row of rows) {
@@ -1265,7 +1445,10 @@ function assembleTurns(
         ? row.metadata.userTextLength
         : undefined,
     );
-    if (!parsed) continue;
+    if (!parsed) {
+      if (strict) throw new RagError('Invalid session history chunk');
+      continue;
+    }
     const turnId =
       typeof row.metadata.turnId === 'string' ? row.metadata.turnId : row.id;
     const turn = turns.get(turnId) ?? {

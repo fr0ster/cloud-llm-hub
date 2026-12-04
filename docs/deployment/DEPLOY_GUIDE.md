@@ -225,6 +225,12 @@ the in-memory providers for local work.
 - **PostgreSQL.** Startup applies the package's idempotent `fragment_ordinal` migration to
   `rag_documents` in the configured schema. The Hub's database login needs permission to alter the
   table. Existing rows get ordinal `0`.
+  The Hub uses the shared layout. For existing databases, after the fragment ordinal migration,
+  apply `node_modules/@mcp-abap-adt/pg-vector-rag/ddl/migrations/002-ordered-created-at.sql`
+  with a DDL-capable deployment user before serving session history reads. For a custom schema,
+  generate the corresponding statements with the package's `orderedIndexSql(table, 'shared', schema)`.
+  The two indexes support timestamp/ID keyset reads; new deployments using the updated shared-layout
+  DDL already include them. The Hub does not automatically apply this ordered-read migration.
 - **SAP HANA Cloud.** The deploy scripts apply the updated `RAG_DOCUMENTS.hdbtable` through HDI.
   Startup verifies `RAG_DOCUMENTS.FRAGMENT_ORDINAL` and fails if the column is missing.
 
