@@ -51,6 +51,24 @@ const write: CheckerClaim = {
   target: { type: 'transport', name: 'TASK' },
   evidence: { callId: entry.call.id },
 };
+const readEntry: JournalEntry = {
+  call: {
+    id: 'read',
+    name: 'GetDomain',
+    arguments: { domain_name: 'ZSTATUS' },
+  },
+  result: { content: { domain_name: 'ZSTATUS', description: 'Status domain' } },
+  answered: true,
+  system: 'sap',
+  write: false,
+};
+const readClaim: CheckerClaim = {
+  claim: 'ZSTATUS has description Status domain.',
+  kind: 'read',
+  system: 'sap',
+  target: { type: 'domain', name: 'ZSTATUS' },
+  evidence: { callId: readEntry.call.id },
+};
 const source: CheckerClaim = {
   claim: 'The record says the batch has finished.',
   system: 'source',
@@ -411,6 +429,86 @@ test('confirms a typed write and an exact source quote from only the cited recor
   expect(tools?.map(({ name }) => name)).toEqual(['submit_verdict']);
 });
 
+test('provides the journaled read result and its effect to the checker', async () => {
+  const verdict: CheckerVerdict = {
+    verdict: 'pass',
+    findings: [finding(readClaim, 'confirmed')],
+  };
+  const { worker, llm } = checker(verdict);
+  const result = await withCheckerBrief(
+    {
+      claims: JSON.stringify([readClaim]),
+      journal: new Map([[readEntry.call.id, readEntry]]),
+    },
+    () => worker.run(input),
+  );
+  expect(JSON.parse(result.output)).toEqual(verdict);
+  const [messages] = jest.mocked(llm.chat).mock.calls[0];
+  expect(JSON.parse(messages[1].content ?? '')).toEqual([
+    {
+      ...readClaim,
+      cited: {
+        content: readEntry.result.content,
+        operation: readEntry.call.name,
+        arguments: readEntry.call.arguments,
+        write: false,
+        outcome: 'succeeded',
+      },
+    },
+  ]);
+});
+
+test('a read claim can cite a write call', async () => {
+  const claim: CheckerClaim = {
+    ...write,
+    claim: 'The result reports transport task TASK.',
+    kind: 'read',
+  };
+  const verdict: CheckerVerdict = {
+    verdict: 'pass',
+    findings: [finding(claim, 'confirmed')],
+  };
+  const { worker, llm } = checker(verdict);
+  const result = await withCheckerBrief(
+    {
+      claims: JSON.stringify([claim]),
+      journal: new Map([[entry.call.id, entry]]),
+    },
+    () => worker.run(input),
+  );
+  expect(JSON.parse(result.output)).toEqual(verdict);
+  const [messages] = jest.mocked(llm.chat).mock.calls[0];
+  expect(JSON.parse(messages[1].content ?? '')).toMatchObject([
+    { ...claim, cited: { write: true, outcome: 'succeeded' } },
+  ]);
+});
+
+test.each(['read', 'write'] as const)(
+  'names missing %s citations correctly',
+  async (kind) => {
+    const claim = {
+      ...(kind === 'read' ? readClaim : write),
+      kind,
+      evidence: {},
+    };
+    const { worker } = checker({
+      verdict: 'fail',
+      findings: [finding(claim, 'unsupported')],
+    });
+    const result = await worker.run({
+      ...input,
+      task: JSON.stringify([claim]),
+    });
+    expect(JSON.parse(result.output)).toMatchObject({
+      findings: [
+        {
+          reason: `The ${kind} citation is missing a journal call id or includes a record id.`,
+        },
+      ],
+    });
+  },
+);
+
 test('preserves the verified item count in the verdict output for a batch check', async () => {
   const batchItem: CheckerClaim = {
     ...source,
@@ -447,6 +545,11 @@ test.each([
   },
   { cited: { ...entry, write: false }, claim: write, reason: 'a read' },
   {
+    cited: readEntry,
+    claim: { ...readClaim, claim: 'Created ZSTATUS.', kind: 'write' as const },
+    reason: 'The cited call is a read and cannot prove a write.',
+  },
+  {
     cited: { ...entry, system: 'rag' as const },
     claim: write,
     reason: 'different system',
@@ -473,7 +576,7 @@ test.each([
     const result = await withCheckerBrief(
       {
         claims: JSON.stringify([claim]),
-        journal: new Map([[entry.call.id, cited]]),
+        journal: new Map([[cited.call.id, cited]]),
       },
       () => worker.run(input),
     );

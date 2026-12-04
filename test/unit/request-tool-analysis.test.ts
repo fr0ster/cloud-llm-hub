@@ -18,14 +18,8 @@ const readTools = [
   'tool:ListReadEnvelopes',
 ];
 
-function searchWith(analyzeText: (text: string) => Promise<ToolQueryAnalysis>) {
-  const analyzer = new ToolQueryAnalyzer({
-    chat: jest.fn(),
-    streamChat: jest.fn(),
-  });
-  const analyze = jest
-    .spyOn(analyzer, 'analyze')
-    .mockImplementation(analyzeText);
+function searchWithAnalyzer(analyzer: ToolQueryAnalyzer) {
+  const analyze = jest.spyOn(analyzer, 'analyze');
   const query = jest.fn(async (_embedding: IQueryEmbedding) => ({
     ok: true as const,
     value: [
@@ -76,6 +70,56 @@ function searchWith(analyzeText: (text: string) => Promise<ToolQueryAnalysis>) {
   };
   return { analyze, query, search };
 }
+
+function searchWith(analyzeText: (text: string) => Promise<ToolQueryAnalysis>) {
+  const result = searchWithAnalyzer(
+    new ToolQueryAnalyzer({
+      chat: jest.fn(),
+      streamChat: jest.fn(),
+    }),
+  );
+  result.analyze.mockImplementation(analyzeText);
+  return result;
+}
+
+it('reuses identical analysis across iterations but analyzes a contextual re-selection', async () => {
+  const chat = jest.fn().mockResolvedValue({
+    ok: true,
+    value: {
+      content: JSON.stringify({
+        translation: 'Update a program',
+        needsAbapSystem: true,
+        writes: true,
+      }),
+    },
+  });
+  const { search, query } = searchWithAnalyzer(
+    new ToolQueryAnalyzer({
+      chat,
+      streamChat: jest.fn(),
+    }),
+  );
+  await runWithSessionId('iterations', async () => {
+    for (const text of [
+      'Update a program',
+      'Update a program',
+      'Update a program',
+    ]) {
+      await search(text);
+    }
+    expect(chat).toHaveBeenCalledTimes(1);
+    const recovery =
+      'CreateProgram failed: already exists. Need UpdateProgram. Update a program';
+    await search(recovery);
+    await search(recovery);
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1][0]).toContainEqual({
+      role: 'user',
+      content: recovery,
+    });
+  });
+  expect(query).toHaveBeenCalledTimes(5);
+});
 
 it.each([
   ['read request', 'read request'],

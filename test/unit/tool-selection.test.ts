@@ -182,6 +182,75 @@ it('adds source-part companions to LLM retrieval only when selected and permitte
   });
 });
 
+it.each(['step-kind', 'per-collection'] as const)(
+  'keeps permitted script lifecycle tools with RunScript (%s)',
+  (strategy) => {
+    const docs = getSharedCorpusDocs();
+    const row = {
+      text: 'RunScript',
+      score: 1,
+      metadata: { id: 'tool:RunScript', readOnlyHint: true },
+    };
+    const select = (denied: string[] = []) =>
+      selectStepTools(
+        [row],
+        docs,
+        false,
+        false,
+        (row) => !denied.includes(String(row.metadata.id)),
+        1,
+        1,
+        strategy,
+      ).map((row) => row.metadata.id);
+    expect(select()).toEqual(
+      expect.arrayContaining([
+        'tool:RunScript',
+        'tool:GetScriptRun',
+        'tool:StopScript',
+      ]),
+    );
+    expect(select(['tool:StopScript'])).toEqual([
+      'tool:RunScript',
+      'tool:GetScriptRun',
+    ]);
+    expect(select(['tool:RunScript'])).toEqual([]);
+  },
+);
+
+it('adds only available script companions to LLM retrieval', async () => {
+  const retriever = withToolCompanions({
+    name: 'llm',
+    async retrieve(request) {
+      return { ok: true, value: { names: request.text.split(',') } };
+    },
+  });
+  const candidates = ['RunScript', 'GetScriptRun', 'StopScript'].map(
+    (name) => ({
+      name,
+      description: name,
+      inputSchema: { properties: {} },
+    }),
+  );
+  expect(
+    await retriever.retrieve({ text: 'RunScript,GetScriptRun', candidates }),
+  ).toMatchObject({
+    value: { names: ['RunScript', 'GetScriptRun', 'StopScript'] },
+  });
+  expect(
+    await retriever.retrieve({
+      text: 'RunScript',
+      candidates: candidates.slice(0, 2),
+    }),
+  ).toMatchObject({
+    value: { names: ['RunScript', 'GetScriptRun'] },
+  });
+  expect(
+    await retriever.retrieve({ text: 'GetScriptRun', candidates }),
+  ).toMatchObject({
+    value: { names: ['GetScriptRun'] },
+  });
+});
+
 it('defaults to step-kind with five reader seeds and two writer seeds', () => {
   const readers = Array.from({ length: 6 }, (_, index) => ({
     text: `reader-${index}`,

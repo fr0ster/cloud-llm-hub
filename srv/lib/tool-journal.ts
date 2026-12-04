@@ -290,7 +290,11 @@ export function journalOutcome(entry: JournalEntry): JournalOutcome {
   if (!entry.answered) return 'unconfirmed';
   const data = journalPayload(entry.result.content);
   const result = resultFields.safeParse(data).data;
-  if (entry.system === 'sap' && completedOperation.safeParse(data).success)
+  if (
+    entry.write &&
+    entry.system === 'sap' &&
+    completedOperation.safeParse(data).success
+  )
     return 'succeeded';
   if (entry.system === 'user-mcp')
     return entry.result.isError || result?.isError ? 'failed' : 'unconfirmed';
@@ -305,6 +309,8 @@ export function journalOutcome(entry: JournalEntry): JournalOutcome {
     (typeof status === 'number' && status >= 400)
   )
     return 'failed';
+  if (!entry.write && (entry.system === 'sap' || entry.system === 'rag'))
+    return 'succeeded';
   if (entry.system === 'sap') return sapOutcome(entry.call.name, data);
   if (
     entry.system === 'rag' &&
@@ -404,7 +410,11 @@ function generatedTransportNumber(
 
 function sapTargets(entry: JournalEntry, data: Json | undefined): SapTarget[] {
   const { name: tool, arguments: args } = entry.call;
-  if (tool === 'UpdateSourcePart') {
+  if (
+    tool === 'UpdateSourcePart' ||
+    tool === 'GetSourcePart' ||
+    tool === 'GetObjectOutline'
+  ) {
     const type = sourcePartTargetTypes.get(
       name.safeParse(args.object_type).data ?? '',
     );
@@ -428,7 +438,7 @@ function sapTargets(entry: JournalEntry, data: Json | undefined): SapTarget[] {
       []
     );
   }
-  const type = toolObjects[tool];
+  const type = tool === 'GetTableContents' ? 'table' : toolObjects[tool];
   if (!type) return [];
   if (tool === 'CreateTransportTask' || tool === 'CreateTransport') {
     const generated = generatedTransportNumber(tool, data);
@@ -526,17 +536,49 @@ function ragTargets(entry: JournalEntry, data: Json | undefined): RagTarget[] {
 
 export function journalTargets(entry: JournalEntry): JournalTarget[] {
   const data = journalPayload(entry.result.content);
-  if (entry.system === 'sap') return sapTargets(entry, data);
+  if (entry.system === 'sap') {
+    const targets = sapTargets(entry, data);
+    // Reads without a named SAP object can still cite the tool's observations.
+    return targets.length || entry.write
+      ? targets
+      : [{ type: 'tool', name: entry.call.name }];
+  }
   if (entry.system === 'rag') return ragTargets(entry, data);
   return [];
 }
 
+export interface ReadActionReference {
+  callId: string;
+  system: 'sap' | 'rag';
+  tool: string;
+  targets: JournalTarget[];
+}
+
+export function readActionReference(
+  entry: JournalEntry,
+): ReadActionReference | undefined {
+  if (entry.write || (entry.system !== 'sap' && entry.system !== 'rag'))
+    return undefined;
+  return {
+    callId: entry.call.id,
+    system: entry.system,
+    tool: entry.call.name,
+    targets: journalTargets(entry),
+  };
+}
+
 export function writeActions(
   journal: Iterable<JournalEntry>,
+  includeReads = true,
 ): string | undefined {
   const lines: string[] = [];
   for (const entry of journal) {
-    if (!entry.write || !entry.system) continue;
+    if (!entry.system) continue;
+    if (!entry.write) {
+      const reference = includeReads && readActionReference(entry);
+      if (reference) lines.push(JSON.stringify(reference));
+      continue;
+    }
     const outcome = journalOutcome(entry);
     lines.push(
       JSON.stringify({
@@ -550,7 +592,7 @@ export function writeActions(
     );
   }
   return lines.length
-    ? `[actions] Tool writes
+    ? `[actions] Tool writes${includeReads ? ' and reads' : ''}
 ${lines.join('\n')}`
     : undefined;
 }

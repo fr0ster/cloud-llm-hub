@@ -48,6 +48,7 @@ interface ClaimEvidence {
   content?: object | string | number | boolean | null;
   provenance?: string;
   operation?: string;
+  write?: boolean;
   arguments?: JournalEntry['call']['arguments'];
   outcome?: ReturnType<typeof journalOutcome>;
 }
@@ -147,17 +148,18 @@ async function citedEvidence(
         formatTrustTag(source.provenance.source, source.provenance.trust),
     };
   }
+  // Unlabelled journal claims retain the original write-only contract.
+  const kind = claim.kind ?? 'write';
   if (!callId || recordId)
     return {
-      issue:
-        'The write citation is missing a journal call id or includes a record id.',
+      issue: `The ${kind} citation is missing a journal call id or includes a record id.`,
     };
   const entry = journal.get(callId);
   if (!entry)
     return { issue: 'The cited call is absent from the current journal.' };
   if (entry.system !== claim.system)
     return { issue: 'The cited call belongs to a different system.' };
-  if (!entry.write)
+  if (kind === 'write' && !entry.write)
     return { issue: 'The cited call is a read and cannot prove a write.' };
   const target = journalTargets(entry).find((target) =>
     sameTarget(claim.target, target),
@@ -180,6 +182,7 @@ async function citedEvidence(
     provenance:
       provenance && formatTrustTag(provenance.source, provenance.trust),
     operation: entry.call.name,
+    write: entry.write,
     arguments: entry.call.arguments,
     outcome,
   };
@@ -304,7 +307,7 @@ export function createCheckerWorker(
               role: 'system',
               content: [
                 systemPrompt,
-                'Verify only the cited evidence below. Sources establish what the record says. Use the hub source and trust tags in cited.provenance when weighing the cited content. A write requires a succeeded write call for the claimed operation and target.',
+                'Verify only the cited evidence below. Sources establish what the record says. Use the hub source and trust tags in cited.provenance when weighing the cited content. A write requires a succeeded write call for the claimed operation and target. A read (cited.write is false) establishes observed facts only, never that a write occurred, regardless of claim kind.',
                 'Submit exactly one finding per input claim, in order, through submit_verdict. Copy the claim and citation exactly. An evidence issue is unsupported. Pass requires all findings to be confirmed.',
                 'For a batch check, include count as the number of distinct expected items whose results the cited evidence confirms.',
               ].join('\n'),

@@ -73,6 +73,28 @@ test('records the requested source-part target even when the write is refused', 
   expect(journalOutcome(entry)).toBe('failed');
 });
 
+test('identifies read targets for source parts and tools without a named SAP object', () => {
+  const sourcePart = sapWrite('GetSourcePart', 'source text');
+  sourcePart.write = false;
+  sourcePart.call.arguments = {
+    object_type: 'CLAS/OC',
+    object_name: 'ZCL_TEST',
+  };
+  expect(journalTargets(sourcePart)).toEqual([
+    { type: 'class', name: 'ZCL_TEST' },
+  ]);
+  const query = sapWrite('GetSqlQuery', {
+    rows: [{ value: 'private result' }],
+  });
+  query.write = false;
+  query.call.arguments = { sql: 'SELECT value FROM ZTABLE' };
+  expect(journalTargets(query)).toEqual([
+    { type: 'tool', name: 'GetSqlQuery' },
+  ]);
+  expect(writeActions([query])).not.toContain('SELECT');
+  expect(writeActions([query])).not.toContain('private result');
+});
+
 test.each([
   { object_type: 'invalid', object_name: 'ZOBJECT' },
   { object_type: 'CLAS/OC', object_name: '' },
@@ -143,12 +165,19 @@ test('keeps a completed operation succeeded and records its secondary cleanup er
   expect(writeActions([entry])).toContain(JSON.stringify(cleanup));
 });
 
-test('lists SAP and RAG writes with typed targets, call ids and outcomes', async () => {
+test('lists writes with outcomes and compact read citations for the current journal', async () => {
   const inner: IMcpClient = {
     async listTools() {
       return { ok: true, value: [] };
     },
     async callTool(name) {
+      if (name === 'GetDomain')
+        return {
+          ok: true,
+          value: {
+            content: { domain_name: 'ZFAIL', description: 'Read result' },
+          },
+        };
       if (name === 'DeleteDomain')
         return {
           ok: false,
@@ -253,6 +282,12 @@ test('lists SAP and RAG writes with typed targets, call ids and outcomes', async
       outcome: 'unconfirmed',
     },
     {
+      callId: journal[4].call.id,
+      system: 'sap',
+      tool: 'GetDomain',
+      targets: [{ type: 'domain', name: 'ZFAIL' }],
+    },
+    {
       callId: journal[5].call.id,
       system: 'rag',
       operation: 'record_update',
@@ -260,5 +295,7 @@ test('lists SAP and RAG writes with typed targets, call ids and outcomes', async
       outcome: 'failed',
     },
   ]);
+  expect(actions).not.toContain('Read result');
+  expect(journalOutcome(journal[4])).toBe('succeeded');
   expect(writeActions(rec.getToolJournal('other-turn'))).toBeUndefined();
 });

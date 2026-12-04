@@ -8,6 +8,11 @@ All notable changes to this project will be documented in this file. The format 
 
 - Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.3.0. No tool, schema or description the hub serves changes; the committed tool bundle still matches.
 
+### Fixed
+
+- Keep permitted GetScriptRun and StopScript companions available whenever RunScript is selected.
+- Expose compact SAP and RAG read citations to coordinators and verify read claims against journaled results without allowing reads to prove writes.
+
 ## [12.4.0] - 2026-12-04
 
 ### Added

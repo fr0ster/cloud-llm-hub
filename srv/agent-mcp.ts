@@ -49,7 +49,7 @@ import {
   requestMeasurement,
 } from './lib/usage/request-records';
 import type { UsageSession } from './lib/usage/storage-snapshot';
-import { timedUsageToWire } from './lib/usage-wire';
+import { timedUsageToWire, type WireAgentUsage } from './lib/usage-wire';
 /**
  * Planner/controller MCP surface — a SEPARATE MCP endpoint that exposes
  * tools for an external planner (e.g. Claude Code):
@@ -94,6 +94,7 @@ import {
   mcpRunError,
   mcpUsageResult,
   type RagMcpTool,
+  type RagWriteErrorResult,
   registerRagMcpTools,
   ragTextResult as textResult,
 } from './agent-mcp-rag';
@@ -149,6 +150,8 @@ import { logToolCallDiagnostics } from './lib/tool-call-diagnostics';
 import {
   hasUnansweredSapWrite,
   type JournalEntry,
+  type ReadActionReference,
+  readActionReference,
   writeActions,
 } from './lib/tool-journal';
 import { usageRuntime } from './lib/usage/runtime';
@@ -159,6 +162,30 @@ const stepJournals = new WeakMap<
   LongSession,
   { destination: string; entries: Map<string, JournalEntry> }
 >();
+
+type StepResult = ReturnType<typeof textResult> & {
+  structuredContent?: {
+    result: string;
+    usage?: WireAgentUsage;
+    error?: RagWriteErrorResult['error'];
+    actions?: { reads: ReadActionReference[] };
+  };
+};
+
+function withStepReads(
+  result: StepResult,
+  reads: ReadActionReference[],
+): StepResult {
+  if (!reads.length) return result;
+  return {
+    ...result,
+    structuredContent: {
+      result: result.content[0].text,
+      ...result.structuredContent,
+      actions: { reads },
+    },
+  };
+}
 
 async function priorStepJournal(session: LongSession, destination: string) {
   const direct = stepJournals.get(session);
@@ -262,10 +289,7 @@ function executeStepWithCatalog(
       destination: input.destination,
     },
     'execute_step',
-    (): Promise<{
-      isError?: boolean | undefined;
-      content: { type: 'text'; text: string }[];
-    }> => executeStepMeasured(req, caller, input, signal),
+    (): Promise<StepResult> => executeStepMeasured(req, caller, input, signal),
     signal,
   );
 }
@@ -359,7 +383,7 @@ async function executeStepMeasured(
     model?: string;
   },
   callerSignal?: AbortSignal,
-) {
+): Promise<StepResult> {
   const key =
     args.session?.trim() ||
     (req as LongSessionRequest).longSession?.key ||
@@ -421,7 +445,7 @@ async function executeStepRun(
   }: { destination?: string; task: string; worker?: string; model?: string },
   callerSignal: AbortSignal | undefined,
   longSession: LongSession,
-) {
+): Promise<StepResult> {
   const stepStartedAt = requestStart(req);
   const spend = captureTokenUsage();
   const measurement = requestMeasurement(req);
@@ -441,22 +465,27 @@ async function executeStepRun(
   // names, so it must be declared in the outer scope like the others.
   let targetDestination: string | undefined;
   const collectActions = () => {
-    if (!targetDestination || !traceId) return undefined;
+    const reads: ReadActionReference[] = [];
+    if (!targetDestination || !traceId) return { reads };
     const entries = (handle?.recMcp?.getToolJournal(traceId) ?? []).filter(
-      (entry) => entry.write && entry.system,
+      (entry) => entry.system && (entry.write || entry.system !== 'user-mcp'),
     );
-    if (!entries.length) return undefined;
+    if (!entries.length) return { reads };
     const saved = stepJournals.get(longSession);
     const journal =
       saved?.destination === targetDestination
         ? saved.entries
         : new Map<string, JournalEntry>();
-    for (const entry of entries) journal.set(entry.call.id, entry);
+    for (const entry of entries) {
+      journal.set(entry.call.id, entry);
+      const reference = readActionReference(entry);
+      if (reference) reads.push(reference);
+    }
     stepJournals.set(longSession, {
       destination: targetDestination,
       entries: journal,
     });
-    return writeActions(entries);
+    return { writes: writeActions(entries, false), reads };
   };
   const stepFailureText = <T>(error: T) => {
     const limit = throttleOf(error);
@@ -697,11 +726,11 @@ async function executeStepRun(
         );
       }),
     );
-    const actions = collectActions();
+    const { writes, reads } = collectActions();
 
     if (!r.ok) {
-      const typed = typedStepFailure(r.error, actions);
-      if (typed) return typed;
+      const typed = typedStepFailure(r.error, writes);
+      if (typed) return withStepReads(typed, reads);
       if (isOutageError(r.error))
         closeDestination(targetDestination, describeCause(r.error));
       const tokens = spend.usage();
@@ -711,12 +740,15 @@ async function executeStepRun(
         models: tokens?.models,
       });
       const message = stepFailureText(r.error);
-      return mcpUsageResult(
-        [`ERROR on destination "${targetDestination}": ${message}`, actions]
-          .filter(Boolean)
-          .join('\n'),
-        timedUsageToWire(tokens, Date.now() - stepStartedAt),
-        true,
+      return withStepReads(
+        mcpUsageResult(
+          [`ERROR on destination "${targetDestination}": ${message}`, writes]
+            .filter(Boolean)
+            .join('\n'),
+          timedUsageToWire(tokens, Date.now() - stepStartedAt),
+          true,
+        ),
+        reads,
       );
     }
 
@@ -747,14 +779,17 @@ async function executeStepRun(
     const reply = emptyResult
       ? `EMPTY_RESULT on destination "${targetDestination}": The executor finished without a reply.${r.value.iterations !== undefined ? ` iterations=${r.value.iterations}` : ''}${r.value.toolCallCount !== undefined ? ` toolCallCount=${r.value.toolCallCount}` : ''}${r.value.stopReason !== undefined ? ` stopReason=${r.value.stopReason}` : ''}`
       : rawContent;
-    const content = [notice, reply, actions].filter(Boolean).join('\n');
-    return mcpUsageResult(content, wireUsage, emptyResult);
+    const content = [notice, reply, writes].filter(Boolean).join('\n');
+    return withStepReads(
+      mcpUsageResult(content, wireUsage, emptyResult),
+      reads,
+    );
   } catch (err) {
-    const actions = collectActions();
-    const typed = typedStepFailure(err, actions);
+    const { writes, reads } = collectActions();
+    const typed = typedStepFailure(err, writes);
     if (typed) {
       measurement?.end('error');
-      return typed;
+      return withStepReads(typed, reads);
     }
     if (targetDestination && isOutageError(err))
       closeDestination(targetDestination, describeCause(err));
@@ -768,10 +803,13 @@ async function executeStepRun(
       error: message,
       models: tokens?.models,
     });
-    return mcpUsageResult(
-      [`ERROR: ${message}`, actions].filter(Boolean).join('\n'),
-      timedUsageToWire(tokens, Date.now() - stepStartedAt),
-      true,
+    return withStepReads(
+      mcpUsageResult(
+        [`ERROR: ${message}`, writes].filter(Boolean).join('\n'),
+        timedUsageToWire(tokens, Date.now() - stepStartedAt),
+        true,
+      ),
+      reads,
     );
   } finally {
     // Drain calls before releasing the connection, pipeline slot and semaphore.

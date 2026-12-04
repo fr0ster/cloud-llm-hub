@@ -249,7 +249,77 @@ test.each([undefined, 'executor'])(
   },
 );
 
-test('a direct verdict can cite SAP and RAG writes from prior calls in the same session', async () => {
+test('execute_step exposes writes in text and SAP and RAG reads only in structured content', async () => {
+  mockGetToolJournal.mockReturnValue([
+    {
+      call: {
+        id: 'write',
+        name: 'CreateClass',
+        arguments: { class_name: 'ZCLASS' },
+      },
+      result: { content: 'SUCCESS' },
+      answered: true,
+      write: true,
+      system: 'sap',
+    },
+    {
+      call: {
+        id: 'sap-read',
+        name: 'GetClass',
+        arguments: { class_name: 'ZCLASS' },
+      },
+      result: { content: { description: 'Observed class description' } },
+      answered: true,
+      write: false,
+      system: 'sap',
+    },
+    {
+      call: {
+        id: 'rag-read',
+        name: 'rag_read',
+        arguments: { collection: 'session/notes', record: 'note' },
+      },
+      result: { content: { text: 'Observed note' } },
+      answered: true,
+      write: false,
+      system: 'rag',
+    },
+  ]);
+  harness.process = async () => ({
+    ok: true,
+    value: { content: 'Step completed' },
+  });
+  const result = await step();
+  const text = result.content[0].text;
+  expect(text.split('\n')).toEqual([
+    'Step completed',
+    '[actions] Tool writes',
+    expect.stringContaining('"callId":"write"'),
+  ]);
+  expect(text).not.toContain('sap-read');
+  expect(text).not.toContain('rag-read');
+  expect(result.structuredContent).toEqual({
+    result: text,
+    actions: {
+      reads: [
+        {
+          callId: 'sap-read',
+          system: 'sap',
+          tool: 'GetClass',
+          targets: [{ type: 'class', name: 'ZCLASS' }],
+        },
+        {
+          callId: 'rag-read',
+          system: 'rag',
+          tool: 'rag_read',
+          targets: [{ scope: 'session', collection: 'notes', record: 'note' }],
+        },
+      ],
+    },
+  });
+});
+
+test('a direct verdict can cite SAP and RAG writes and reads from prior calls in the same session', async () => {
   const session = opened();
   const entries: JournalEntry[] = [
     {
@@ -276,6 +346,17 @@ test('a direct verdict can cite SAP and RAG writes from prior calls in the same 
       write: true,
       system: 'rag',
     },
+    {
+      call: {
+        id: 'sap-read',
+        name: 'GetClass',
+        arguments: { class_name: 'ZCLASS' },
+      },
+      result: { content: { description: 'Observed class description' } },
+      answered: true,
+      write: false,
+      system: 'sap',
+    },
   ];
   const traces = new Map<string, JournalEntry[]>();
   mockGetToolJournal.mockImplementation((traceId) =>
@@ -284,7 +365,7 @@ test('a direct verdict can cite SAP and RAG writes from prior calls in the same 
   harness.process = async (_messages, options) => {
     const trace = options.trace?.traceId;
     const entry = entries.shift();
-    if (!trace || !entry) throw new Error('Expected a traced write');
+    if (!trace || !entry) throw new Error('Expected a traced call');
     traces.set(trace, [entry]);
     return { ok: true, value: { content: 'Write attempted' } };
   };
@@ -298,6 +379,19 @@ test('a direct verdict can cite SAP and RAG writes from prior calls in the same 
     task: 'Add a record',
   });
   expect(second.content[0].text).toContain('"callId":"rag-write"');
+  const third = await executeStep(req, caller, {
+    session,
+    task: 'Read the class',
+  });
+  expect(third.content[0].text).toBe('Write attempted');
+  expect(third.structuredContent?.actions?.reads).toEqual([
+    {
+      callId: 'sap-read',
+      system: 'sap',
+      tool: 'GetClass',
+      targets: [{ type: 'class', name: 'ZCLASS' }],
+    },
+  ]);
   const recorded = [...traces.values()].flat();
   traces.clear();
   const claims = [
@@ -312,6 +406,13 @@ test('a direct verdict can cite SAP and RAG writes from prior calls in the same 
       system: 'rag',
       target: { scope: 'session', collection: 'notes', record: 'note' },
       evidence: { callId: 'rag-write' },
+    },
+    {
+      claim: 'The class description is Observed class description.',
+      kind: 'read',
+      system: 'sap',
+      target: { type: 'class', name: 'ZCLASS' },
+      evidence: { callId: 'sap-read' },
     },
   ] satisfies CheckerClaim[];
   const chat = jest.fn<ReturnType<ILlm['chat']>, Parameters<ILlm['chat']>>(
@@ -366,6 +467,9 @@ test('a direct verdict can cite SAP and RAG writes from prior calls in the same 
   expect(JSON.parse(verified.content[0].text)).toMatchObject({
     verdict: 'pass',
   });
+  expect(chat.mock.calls[0][0][1].content).toContain(
+    '"content":{"description":"Observed class description"}',
+  );
   const dialogueSession = opened();
   const isolated = await executeStep(req, caller, {
     ...check,
@@ -373,7 +477,11 @@ test('a direct verdict can cite SAP and RAG writes from prior calls in the same 
   });
   expect(JSON.parse(isolated.content[0].text)).toMatchObject({
     verdict: 'fail',
-    findings: [{ status: 'unsupported' }, { status: 'unsupported' }],
+    findings: [
+      { status: 'unsupported' },
+      { status: 'unsupported' },
+      { status: 'unsupported' },
+    ],
   });
   const request = {
     id: 'dialogue-request',
