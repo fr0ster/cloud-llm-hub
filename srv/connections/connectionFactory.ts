@@ -27,6 +27,7 @@ import { loggerAdapter } from '../lib/logger';
 import type { SystemType } from '../lib/system-type';
 import { CloudSdkAbapConnection } from './CloudSdkAbapConnection';
 import { HubCloudConnector, HubOnPremConnector } from './directConnectors';
+import { registerFreshConnection } from './fresh-connections';
 
 interface CommonConnectionOptions {
   /**
@@ -102,6 +103,14 @@ export type ConnectionOptions =
  * });
  */
 export function createConnection(options: ConnectionOptions): AbapConnection {
+  const connection = buildConnection(options);
+  registerFreshConnection(connection, () =>
+    createConnection({ ...options, sapConfig: { ...options.sapConfig } }),
+  );
+  return connection;
+}
+
+function buildConnection(options: ConnectionOptions): AbapConnection {
   const { sapConfig, logger, sessionId } = options;
 
   // Priority 1: Destination-based connection (BTP Cloud)

@@ -25,7 +25,7 @@ npm run dev:local
 - **[Ollama](https://ollama.com)**, with a tool-calling model pulled
   (`qwen2.5:14b`) and an embedding model (`bge-m3`).
 - **Docker**, for the local Qdrant container.
-- **Node 22**.
+- **Node 22.13 or later** (script runs need `--permission`).
 - **A SAP system reachable from this machine** — on-premise via Cloud
   Connector, or a system with a public URL.
 - **A package you own** in that system, for write tests. Never point write

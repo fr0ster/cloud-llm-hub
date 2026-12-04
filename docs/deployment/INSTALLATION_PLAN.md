@@ -63,7 +63,7 @@ the native Anthropic or DeepSeek API) needs no AI Core entitlement at all.
 
 ### Local Tools
 
-- [ ] Node.js 22+ installed (`package.json` requires `>=22.0.0`; CI runs 22)
+- [ ] Node.js 22+ installed (`package.json` requires `>=22.13.0`, for script runs; CI runs 22)
 - [ ] Cloud Foundry CLI (`cf`) installed and logged in
 - [ ] MTA Build Tool (`mbt`) — install via `npm install -g mbt`
 - [ ] Git access to the repository
