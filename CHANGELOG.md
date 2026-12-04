@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+## [12.4.0] - 2026-12-04
+
 ### Added
 
 - Script runs (@mcp-abap-adt/lib 26.2.0): RunScript, GetScriptRun and StopScript. A model's JavaScript program runs in a separate locked-down process and calls the session's tools by name, so loops and the processing of answers stay out of the conversation. Runs belong to the hub user who started them. On plain MCP a script reaches every tool the caller's roles allow; on the agent channels it reaches only the caller's read tools until the library serves script runs through HandlerExporter. The hub's shutdown ends every script process. Requires Node 22.13 or later; without it no script tool is listed.
