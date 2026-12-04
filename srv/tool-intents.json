@@ -1014,5 +1014,17 @@
   "GetDumpSection": {
     "text": "Tool: GetDumpSection\nDescription: Returns a runtime dump (ST22 short dump) section index, or one de-padded chapter when `section` is given.\nParameters: dump_id, section",
     "enriched": "Tool: GetDumpSection\nDescription: Returns a runtime dump (ST22 short dump) section index, or one de-padded chapter when `section` is given.\nParameters: dump_id, section\nIntent: Returns a runtime dump (ST22 short dump) section index, or one de-padded chapter when `section` is given."
+  },
+  "RunScript": {
+    "text": "Tool: RunScript\nDescription: [read-only] Runs a JavaScript program in which the session's tools are callable by name with arguments as each tool's schema states them, and gives the run's handle. In the program, mcp.call(name, args) calls a tool and resolves to its result; every tool of the session is callable but the session-bound ones (long and leftover sessions, batch mode, recorded reads, the debugger), the background-run tools and the script tools.\nParameters: script\nKeywords: script, run script, JavaScript, program, automate, loop over tools, many tool calls, analysis\nIntent: Run a JavaScript program that calls this session's tools in a loop and computes over their answers, so a long analysis is one run.",
+    "enriched": "Tool: RunScript\nDescription: [read-only] Runs a JavaScript program in which the session's tools are callable by name with arguments as each tool's schema states them, and gives the run's handle. In the program, mcp.call(name, args) calls a tool and resolves to its result; every tool of the session is callable but the session-bound ones (long and leftover sessions, batch mode, recorded reads, the debugger), the background-run tools and the script tools.\nParameters: script\nKeywords: script, run script, JavaScript, program, automate, loop over tools, many tool calls, analysis\nIntent: Run a JavaScript program that calls this session's tools in a loop and computes over their answers, so a long analysis is one run."
+  },
+  "StopScript": {
+    "text": "Tool: StopScript\nDescription: [read-only] Stops one of the caller's script runs by its handle, or discards a script run that has ended.\nParameters: handle\nKeywords: stop script, cancel script, kill script, discard script run, clean up\nIntent: Stop a running script, or discard the record of a script run that has ended.",
+    "enriched": "Tool: StopScript\nDescription: [read-only] Stops one of the caller's script runs by its handle, or discards a script run that has ended.\nParameters: handle\nKeywords: stop script, cancel script, kill script, discard script run, clean up\nIntent: Stop a running script, or discard the record of a script run that has ended."
+  },
+  "GetScriptRun": {
+    "text": "Tool: GetScriptRun\nDescription: [read-only] Reads one of the caller's script runs by its handle, with its state and result, or lists the caller's script runs.\nParameters: handle\nKeywords: script run, script result, script state, run handle, my scripts, log\nIntent: Check one of my script runs and read its result, or list my script runs.",
+    "enriched": "Tool: GetScriptRun\nDescription: [read-only] Reads one of the caller's script runs by its handle, with its state and result, or lists the caller's script runs.\nParameters: handle\nKeywords: script run, script result, script state, run handle, my scripts, log\nIntent: Check one of my script runs and read its result, or list my script runs."
   }
 }

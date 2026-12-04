@@ -14,9 +14,75 @@ import {
 } from '@mcp-abap-adt/lib/handlers';
 import { AdditionalReadHandlersGroup } from './additional-read-handlers';
 import type { ExpositionLevel } from './exposition';
-import { DATA_TOOL_EXPOSITIONS } from './tool-exposition-map';
+import {
+  assertToolAllowed,
+  isReadOnlyTool,
+  type ToolEffectAnnotations,
+} from './tool-authorization';
+import { toolDefinitionAnnotations } from './tool-definition-effects';
+import {
+  buildRawToolExpositionMap,
+  DATA_TOOL_EXPOSITIONS,
+} from './tool-exposition-map';
 
 export function rawHandlerRegistry(exposition: ExpositionLevel[]) {
+  return new CompositeHandlersRegistry(rawHandlerGroups(exposition));
+}
+
+/**
+ * The tools a script's calls may reach: exactly those a direct call of the
+ * same caller passes (`assertToolAllowed` against the raw policy map — the
+ * roles, and on an agent path the active profile and a checker's read-only
+ * ceiling, read where this is built). A script's calls skip the hub's own
+ * call-time checks, so the registry the library gets is the whole boundary.
+ */
+export function policyHandlerRegistry(exposition: ExpositionLevel[]) {
+  return filteredRegistry(exposition, () => true);
+}
+
+/**
+ * TEMPORARY(script-runs-handler-exporter): an agent's script reaches only
+ * the reads among them: every entry whose effect is a read, whatever group
+ * carries it (the system group's RuntimeRunClass, for one, is no read).
+ */
+export function readEffectHandlerRegistry(exposition: ExpositionLevel[]) {
+  return filteredRegistry(exposition, (name, annotations) =>
+    isReadOnlyTool(name, annotations),
+  );
+}
+
+function filteredRegistry(
+  exposition: ExpositionLevel[],
+  keep: (
+    name: string,
+    annotations: ToolEffectAnnotations | undefined,
+  ) => boolean,
+) {
+  const policy = buildRawToolExpositionMap();
+  const groups = rawHandlerGroups(exposition).flatMap((group) => {
+    const allowed = group.getHandlers().filter(({ toolDefinition }) => {
+      const annotations = toolDefinitionAnnotations(toolDefinition);
+      if (!keep(toolDefinition.name, annotations)) return false;
+      try {
+        assertToolAllowed(
+          toolDefinition.name,
+          policy.get(toolDefinition.name),
+          exposition,
+          annotations,
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!allowed.length) return [];
+    group.getHandlers = () => allowed;
+    return [group];
+  });
+  return new CompositeHandlersRegistry(groups);
+}
+
+function rawHandlerGroups(exposition: ExpositionLevel[]): BaseHandlerGroup[] {
   const context = noConnectionContext();
   const high = exposition.includes('high')
     ? [new HighLevelHandlersGroup(context)]
@@ -56,5 +122,5 @@ export function rawHandlerRegistry(exposition: ExpositionLevel[]) {
     data.getHandlers = () => dataEntries;
     groups.push(data);
   }
-  return new CompositeHandlersRegistry(groups);
+  return groups;
 }
