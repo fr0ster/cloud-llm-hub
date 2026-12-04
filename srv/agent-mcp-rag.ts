@@ -10,6 +10,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import cds from '@sap/cds';
 import type { Request } from 'express';
 import { z } from 'zod';
+import { parseToolResultMaxChars } from './agent-config';
 import {
   normalizeLogicalId,
   resolveRouteId,
@@ -28,6 +29,7 @@ import {
   updateSessionCollection,
 } from './lib/collection-toggle';
 import { withCollectionToolScope } from './lib/collection-write-scope';
+import { sessionToolResultMaxChars } from './lib/execution-limits';
 import { longSessions, longSessionsIfReady } from './lib/long-session';
 import { bindCaller } from './lib/rag-caller';
 import { readRagDocuments } from './lib/rag-read';
@@ -45,7 +47,7 @@ import {
   validateRagText,
   validateRagWriteSize,
 } from './lib/rag-write-operations';
-import { readLoopPage } from './lib/read-dedup';
+import { DEFAULT_READ_LIMIT, readLoopPage } from './lib/read-dedup';
 import {
   collectionView,
   recordAttributes,
@@ -54,6 +56,7 @@ import {
 import { runWithRequestLlms } from './lib/session-llms';
 import { isRefusal } from './lib/session-retention';
 import { informationalSkillDocuments } from './lib/skills-pool';
+import { toolResultBudget } from './lib/tool-result-cap';
 import { resolverFor } from './lib/trust-resolver';
 import { requestMeasurement } from './lib/usage/request-records';
 import { usageRuntime } from './lib/usage/runtime';
@@ -101,6 +104,7 @@ type Args = {
   source?: string;
   uploadId?: string;
   enabled?: boolean;
+  cursor?: string;
   offset?: number;
   limit?: number;
 };
@@ -543,6 +547,7 @@ async function executeRagMcpToolImpl(
       ? context.sessionKey
       : (parsed.data.session ?? context.sessionKey);
     const statelessRead =
+      name !== 'session_history_read' &&
       context.internal &&
       context.statelessRead &&
       context.readOnly &&
@@ -764,12 +769,7 @@ async function executeRagMcpToolImpl(
         400,
         'SESSION_REQUIRED: call session_open first',
       );
-    if (
-      context.internal &&
-      context.statelessRead &&
-      context.readOnly &&
-      ragToolEffect(name) === 'read'
-    )
+    if (statelessRead)
       return await runRagTool(
         userId,
         key,
@@ -885,6 +885,21 @@ async function runRagTool(
   role?: 'worker' | 'coordinator',
   resolvedCollections: ReadonlySet<string> = new Set(),
 ): Promise<Result> {
+  if (name === 'session_history_read') {
+    const budget =
+      toolResultBudget.getStore() ??
+      sessionToolResultMaxChars(parseToolResultMaxChars());
+    const page = await ragHost()
+      .getSharedHistoryRag()
+      .readTurnsPage(
+        { caller: { userId, sessionId: sid, isAdmin: admin }, sessionId: sid },
+        args.cursor,
+        (page) =>
+          JSON.stringify(ragTextResult(JSON.stringify(page)).content).length <=
+          (budget || DEFAULT_READ_LIMIT),
+      );
+    return ragTextResult(JSON.stringify(page));
+  }
   const registry = suppliedRegistry ?? ragHost().getCollectionRegistry();
   if (name === 'rag_persist') {
     const target = await persistRagRecords(

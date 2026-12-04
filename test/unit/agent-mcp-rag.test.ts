@@ -44,6 +44,7 @@ jest.mock('@sap/cds', () => ({
 jest.mock('../../srv/agent-manager', () => ({
   getCollectionRegistry: jest.fn(),
   getQueryEmbedder: jest.fn(),
+  getSharedHistoryRag: jest.fn(),
   isProvidersReady: () => false,
   forgetSessionDestination: () => {},
 }));
@@ -60,6 +61,7 @@ jest.mock('../../srv/lib/usage/runtime', () => ({
 
 import {
   type CallOptions,
+  InMemoryRagProvider,
   type IUsageRecorder,
   RagError,
 } from '@mcp-abap-adt/llm-agent';
@@ -72,6 +74,7 @@ import { z } from 'zod';
 import {
   getCollectionRegistry,
   getQueryEmbedder,
+  getSharedHistoryRag,
 } from '../../srv/agent-manager';
 import { executeRagMcpTool, type RagMcpTool } from '../../srv/agent-mcp-rag';
 import {
@@ -90,8 +93,14 @@ import {
   longSessions,
   setLongSessionsForTest,
 } from '../../srv/lib/long-session';
+import { bindCaller } from '../../srv/lib/rag-caller';
+import { SessionHistoryRouter } from '../../srv/lib/session-history-collection';
 import { resolveSession } from '../../srv/lib/session-lifecycle';
 import { createTaskResultStore } from '../../srv/lib/task-result-store';
+import {
+  capToolResult,
+  withinToolResultBudget,
+} from '../../srv/lib/tool-result-cap';
 import {
   CollectionRegistry,
   CollectionSearchRag,
@@ -126,6 +135,7 @@ const inputs: Record<RagMcpTool, Parameters<typeof executeRagMcpTool>[3]> = {
   record_delete: { collection: 'notes', record: 'visible' },
   rag_search: { query: 'needle' },
   rag_read: { collection: 'notes', id: 'visible' },
+  session_history_read: {},
   collections_list: {},
   collection_set_enabled: { collection: 'notes', enabled: false },
   collection_records: { collection: 'notes' },
@@ -182,6 +192,7 @@ test('SDK trust setters map malformed trust to INVALID_TRUST and share the inter
 const names: RagMcpTool[] = [
   'rag_search',
   'rag_read',
+  'session_history_read',
   'collections_list',
   'collection_set_enabled',
   'collection_records',
@@ -243,6 +254,13 @@ beforeEach(async () => {
   mockForSession.mockReset();
   registry = new CollectionRegistry();
   jest.mocked(getCollectionRegistry).mockReturnValue(registry);
+  jest
+    .mocked(getSharedHistoryRag)
+    .mockReturnValue(
+      new SessionHistoryRouter(
+        new InMemoryRagProvider({ name: 'test-history' }),
+      ),
+    );
   jest
     .mocked(resolveSession)
     .mockImplementation(async (user, key) => longSessions().get(user, key));
@@ -1914,6 +1932,7 @@ test.each(['all', 'checker', 'allow-deny'] as const)(
                 [
                   'rag_search',
                   'rag_read',
+                  'session_history_read',
                   'collections_list',
                   'collection_records',
                 ].includes(tool.name),
@@ -1943,6 +1962,7 @@ test.each(['all', 'checker', 'allow-deny'] as const)(
               [
                 'rag_search',
                 'rag_read',
+                'session_history_read',
                 'collections_list',
                 'collection_records',
               ].includes(tool.name),
@@ -2234,3 +2254,105 @@ test.each([false, true])(
     );
   },
 );
+
+test('session_history_read dispatches in every channel with scoped cursors and whole-turn response sizing', async () => {
+  const router = getSharedHistoryRag();
+  const caller = await bindCaller(sid, 'alice', false);
+  const foreign = await bindCaller(other, 'alice', false);
+  if (!caller.ok) throw caller.error;
+  if (!foreign.ok) throw foreign.error;
+  const long = 'answer " \n'.repeat(4000);
+  await router.recordTurn({
+    caller: caller.value,
+    id: 'first',
+    userText: 'one',
+    assistantText: 'short',
+  });
+  await router.recordTurn({
+    caller: caller.value,
+    id: 'second',
+    userText: 'two',
+    assistantText: long,
+  });
+  await router.recordTurn({
+    caller: caller.value,
+    id: 'third',
+    userText: 'three',
+    assistantText: 'short',
+  });
+  await router.recordTurn({
+    caller: foreign.value,
+    id: 'foreign',
+    userText: 'secret',
+    assistantText: 'secret',
+  });
+  const pageSchema = z.object({
+    turns: z.array(
+      z.object({
+        id: z.string(),
+        userText: z.string(),
+        assistantText: z.string(),
+        createdAt: z.string(),
+      }),
+    ),
+    next: z.string().optional(),
+  });
+  const context: RagExecutionContext = {
+    registry,
+    userId: 'alice',
+    admin: false,
+    sessionKey: sid,
+    internal: true,
+    trustedAdmission: false,
+    permissions: { allows: () => true },
+    readOnly: true,
+    channel: 'openai',
+  };
+  const execute = (context: RagExecutionContext, args: object) =>
+    withinToolResultBudget(700, () =>
+      executeRagTool(context, 'session_history_read', args),
+    );
+  for (const channel of ['openai', 'anthropic', 'mcp-agent', 'rest'] as const) {
+    const first = await execute({ ...context, channel }, {});
+    expect(first.isError).toBeUndefined();
+    expect(JSON.stringify(first.content).length).toBeLessThanOrEqual(700);
+    const page = pageSchema.parse(JSON.parse(first.content[0].text));
+    expect(page.turns.map((turn) => turn.id)).toEqual(['first']);
+    expect(page.next).toBeDefined();
+    const second = await execute(
+      { ...context, channel },
+      { cursor: page.next },
+    );
+    expect(second.isError).toBeUndefined();
+    const oversized = pageSchema.parse(JSON.parse(second.content[0].text));
+    expect(oversized.turns.map((turn) => turn.assistantText)).toEqual([long]);
+    expect(
+      capToolResult(
+        { content: second.content[0].text },
+        700,
+        'session_history_read',
+      ).rejection,
+    ).toBeUndefined();
+    expect(oversized.next).toBeDefined();
+    const last = await execute(
+      { ...context, channel },
+      { cursor: oversized.next },
+    );
+    expect(pageSchema.parse(JSON.parse(last.content[0].text))).toMatchObject({
+      turns: [{ id: 'third' }],
+    });
+    expect(JSON.parse(last.content[0].text)).not.toHaveProperty('next');
+    const anotherSession = await execute(
+      { ...context, channel, sessionKey: other },
+      { cursor: page.next },
+    );
+    expect(anotherSession.isError).toBe(true);
+    expect(
+      (await execute({ ...context, channel, userId: 'bob', admin: true }, {}))
+        .isError,
+    ).toBe(true);
+    expect(
+      (await execute({ ...context, channel }, { session: other })).isError,
+    ).toBe(true);
+  }
+});

@@ -1470,6 +1470,7 @@ test.each([false, true])(
         collections_list: {},
         rag_search: { query: 'keep' },
         rag_read: { collection: 'results', id: 'id' },
+        session_history_read: {},
         collection_records: { collection: 'results' },
         rag_persist: { collection: 'scratch', name: 'saved' },
         collection_set_trust: { collection: 'notes', trust: 3 },

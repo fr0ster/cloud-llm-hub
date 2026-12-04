@@ -31,6 +31,7 @@ import { safeContextExceeded } from './llm-failure';
 import {
   buildRagToolSchemas,
   isRagTool,
+  isRagToolExposed,
   ragToolEffect,
 } from './rag-tool-catalogue';
 import { usageRuntime } from './usage/runtime';
@@ -54,14 +55,28 @@ export const dialogueResultToolSelection: IToolSelectionStrategy = {
   name: 'dialogue-result-readers',
   select(results) {
     const selected = DEFAULT_TOOL_SELECTION.select(results);
-    if (!isDialogueRagWorker()) return selected;
+    const required = [
+      ...(isDialogueRagWorker() ? ['rag_read', 'collection_records'] : []),
+      ...(isRagToolExposed('session_history_read')
+        ? ['session_history_read']
+        : []),
+    ];
     return [
       ...selected,
-      ...['rag_read', 'collection_records'].map((name) => ({
-        text: `Tool: ${name}`,
-        metadata: { id: `tool:${name}`, name },
-        score: 1,
-      })),
+      ...required
+        .filter(
+          (name) =>
+            !selected.some(
+              (row) =>
+                row.metadata.name === name ||
+                row.metadata.id === `tool:${name}`,
+            ),
+        )
+        .map((name) => ({
+          text: `Tool: ${name}`,
+          metadata: { id: `tool:${name}`, name },
+          score: 1,
+        })),
     ];
   },
 };

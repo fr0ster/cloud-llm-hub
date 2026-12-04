@@ -39,6 +39,11 @@ export function withToolCompanions(retriever: IToolRetriever): IToolRetriever {
         );
       });
       const companions = companionNames(names, needsEnvelope);
+      // Full conversation reads must remain available independently of tool relevance.
+      if (
+        request.candidates.some(({ name }) => name === 'session_history_read')
+      )
+        companions.add('session_history_read');
       if (!companions.size) return result;
       for (const { name } of request.candidates) {
         if (companions.has(name)) names.add(name);

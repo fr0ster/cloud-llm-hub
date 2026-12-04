@@ -10,6 +10,7 @@ import {
   formatTrustTag,
   InMemoryRag,
   type IRag,
+  type IRagOrderedReader,
   type RagResult,
   symmetricEmbedder,
   TextOnlyEmbedding,
@@ -239,9 +240,21 @@ test('session history overwrites spoofed provenance with role session defaults',
       sessionId: 'trust-history',
     },
   };
-  const inner: IRag = {
+  const inner: IRag & IRagOrderedReader = {
     ...rag,
     query: async () => ({ ok: true, value: [historyRow] }),
+    readOrdered: async () => ({
+      ok: true,
+      value: {
+        records: [
+          {
+            id: 'doc:notes:r1',
+            text: historyRow.text,
+            metadata: historyRow.metadata,
+          },
+        ],
+      },
+    }),
   };
   const provider = historyTestProvider(inner);
   const history = new SessionHistoryRag(

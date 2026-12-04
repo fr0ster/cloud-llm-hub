@@ -16,6 +16,16 @@ function fakeInner(rows: Row[] = []) {
   return {
     written,
     query: async () => ({ ok: true as const, value: rows }),
+    readOrdered: async () => ({
+      ok: true as const,
+      value: {
+        records: rows.flatMap((row) =>
+          typeof row.metadata.id === 'string'
+            ? [{ id: row.metadata.id, text: row.text, metadata: row.metadata }]
+            : [],
+        ),
+      },
+    }),
     getById: async (id: string) => ({
       ok: true as const,
       value: rows.find((r) => r.metadata.id === id) ?? null,

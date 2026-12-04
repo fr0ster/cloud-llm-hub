@@ -204,6 +204,7 @@ test('hard planner retains library turn tools and hub control tools, hub prompt,
         'collection_records',
         'rag_read',
         'rag_search',
+        'session_history_read',
         'delegate_task',
         'deliver',
         'new_request',
@@ -218,6 +219,13 @@ test('hard planner retains library turn tools and hub control tools, hub prompt,
       ].sort(),
     );
     expect(first.messages.join('\n')).toContain(plannerText);
+    expect(first.messages.join('\n')).toContain(
+      "Relevant History is a selection of this session's turns by relevance and recency",
+    );
+    expect(first.messages.join('\n')).toContain('the newer one takes priority');
+    expect(first.messages.join('\n')).toContain(
+      'read the full history in order using session_history_read',
+    );
     // Hub notes are not the user, and the library's fixed default is replaced.
     expect(plannerText).toContain('hub events are not user messages');
     expect(plannerText).not.toContain('(default: 3');
@@ -435,6 +443,7 @@ test('dialogue tool-loop offers hub storage to executor and only readback to che
             'record_add',
             'record_set_enabled',
             'record_update',
+            'session_history_read',
           ].sort()
         : ['submit_verdict'],
     );
