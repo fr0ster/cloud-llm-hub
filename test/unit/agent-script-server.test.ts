@@ -158,7 +158,10 @@ test('the hub shutdown kills every script process and refuses every later start'
       instance: {},
       owner: { system: 's', client: '', user: 'alice' },
       script: 'return 1',
-      snapshot: {} as Parameters<typeof owner.start>[0]['snapshot'],
+      snapshot: {} as Extract<
+        Parameters<typeof owner.start>[0],
+        { readonly snapshot: object }
+      >['snapshot'],
     }),
   ).resolves.toEqual({ refused: 'shutdown' });
   killScriptRuns();

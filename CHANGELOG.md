@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Changed
+
+- Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.3.0. No tool, schema or description the hub serves changes; the committed tool bundle still matches.
+
 ## [12.4.0] - 2026-12-04
 
 ### Added
