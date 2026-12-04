@@ -115,6 +115,10 @@ export function buildRawToolExpositionMap(): Map<string, ExpositionLevel> {
   for (const { toolDefinition } of abapGitWriteEntries()) {
     map.set(toolDefinition.name, 'high');
   }
+  // Script runs: every role; a reader's runs reach only its own tools (the
+  // registry the library is given), a developer's every tool of its roles.
+  for (const name of ['RunScript', 'GetScriptRun', 'StopScript'])
+    map.set(name, 'readonly');
   return map;
 }
 

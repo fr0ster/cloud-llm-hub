@@ -158,6 +158,10 @@ export function isReadOnlyTool(
       'MemorySnapshotDelta',
       'CreateReadEnvelope',
       'ExecuteReadEnvelope',
+      // TEMPORARY(script-runs-handler-exporter): agent scripts reach only the
+      // caller's read tools (agent-script-server.ts).
+      'RunScript',
+      'StopScript',
       'DiscardReadEnvelope',
       'RunUnitTest',
       'RunATC',

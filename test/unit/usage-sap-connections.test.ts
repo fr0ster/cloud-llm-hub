@@ -354,6 +354,24 @@ test.each([false, true])(
   },
 );
 
+test('plain MCP script runs belong to the hub user, read-only for a reader', async (): Promise<void> => {
+  const runtime = await start();
+  try {
+    const owner = await createMCPServerForRequest(express.request);
+    try {
+      const options = optionsSeen[0];
+      if (options.scriptRuns === undefined) return; // Node < 22.13: none offered
+      expect(options.scriptRunPrincipal).toBe('reader');
+      expect(options.scriptRuns.scope).toBe('reads');
+      expect(options.scriptRuns.tools).toBe('full');
+    } finally {
+      await owner.cleanup();
+    }
+  } finally {
+    await runtime?.close(1000);
+  }
+});
+
 test('failed acquisition registers nothing; throwing release unregisters', async (): Promise<void> => {
   const runtime = await start();
   try {
@@ -695,6 +713,9 @@ test('site audit pairs every owner registration with a release and preserves cha
   const excludedAcquisitions = [
     'mcp-manager.ts:freshConnection',
     'mcp-manager.ts:freshConnection',
+    // The factory's registered fresh-connection opener (a script run's own
+    // connection): unconnected, connected and ended by the library as above.
+    'connections/connectionFactory.ts',
   ];
   const acquisitions: string[] = [];
   for (const [file, source] of sources) {

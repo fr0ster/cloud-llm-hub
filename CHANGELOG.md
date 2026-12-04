@@ -6,8 +6,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
+- Script runs (@mcp-abap-adt/lib 26.2.0): RunScript, GetScriptRun and StopScript. A model's JavaScript program runs in a separate locked-down process and calls the session's tools by name, so loops and the processing of answers stay out of the conversation. Runs belong to the hub user who started them. On plain MCP a script reaches every tool the caller's roles allow; on the agent channels it reaches only the caller's read tools until the library serves script runs through HandlerExporter. The hub's shutdown ends every script process. Requires Node 22.13 or later; without it no script tool is listed.
 - Read complete session history in chronological order through the paged, read-only `session_history_read` tool; agents are instructed to distinguish recalled history from the full conversation and prioritize newer conflicting statements.
-
 - Read ABAP sources by size, outline views and individual elements using GetObjectOutline and GetSourcePart on onprem and cloud.
 - Read the connected SAP system's ABAP keyword documentation through GetAbapKeywordDocumentation on onprem and cloud.
 - Read type groups and their versions on onprem and cloud; developers can create, update, delete and activate type groups on onprem.
@@ -20,8 +20,7 @@ All notable changes to this project will be documented in this file. The format 
 ### Changed
 
 - Upgrade llm-agent to 35.8.0, qdrant-rag to 33.2.0, and pg-vector-rag / hana-vector-rag to 33.1.0. Session-history recency candidates use ordered keyset reads rather than full scans. Existing PostgreSQL shared layouts require the ordered-created-at index migration.
-
-- Upgrade @mcp-abap-adt/lib to 26.1.2 and adt-clients to 49.0.1; developers can change source parts with UpdateSourcePart, with permitted outline and source-part read companions and typed write journal targets; data reads and memory snapshot reads require explicit counts.
+- Upgrade @mcp-abap-adt/lib to 26.2.0 and adt-clients to 49.0.1; developers can change source parts with UpdateSourcePart, with permitted outline and source-part read companions and typed write journal targets; data reads and memory snapshot reads require explicit counts.
 - Multi-object reads use the caller's requested bounds and SAP's own defaults; failed tool replies include typed connection and session causes when available.
 - The hub continues to expose only core tools, not the compact facade.
 - Tool retrieval corpus follows the new schemas, descriptions and tool set.

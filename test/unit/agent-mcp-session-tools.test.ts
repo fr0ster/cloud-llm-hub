@@ -779,7 +779,9 @@ it('agent MCP lists session settings and orchestration tools', async () => {
   if (!catalogue.ok) throw new Error(catalogue.error.message);
   for (const tool of library.value)
     expect(catalogue.value).toContainEqual(tool);
-  expect(tools.size).toBe(26);
+  // session_history_read joined the session tools (full history in order).
+  expect(tools.has('session_history_read')).toBe(true);
+  expect(tools.size).toBe(27);
   const {
     executeStepSchema,
     EXECUTE_STEP_DESCRIPTION,

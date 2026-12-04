@@ -107,6 +107,7 @@ import {
 } from './lib/rag-migration';
 import { requireMcpRole } from './lib/require-mcp-role';
 import { initializeRunRecordStore } from './lib/run-record-store';
+import { killScriptRuns } from './lib/script-runs';
 import { sessionConfig } from './lib/session-config';
 import type { LongSessionRequest } from './lib/session-connection';
 import {
@@ -1178,6 +1179,8 @@ cds.on('served', () => {
 // ABAP sessions end, their state and records stay for revival. A close waits
 // for the session's running request, which the gatekeeper's abort ends.
 cds.on('shutdown', async (error?: Error) => {
+  // Script runs end at once: every run stopped, every child process killed.
+  killScriptRuns();
   if (error) void stopSessionHistoryWrites();
   const runtime = usageRuntime();
   const usageDeadline = Date.now() + USAGE_SHUTDOWN_TIMEOUT_MS;
@@ -1186,7 +1189,11 @@ cds.on('shutdown', async (error?: Error) => {
   const pipelines = error
     ? shutdownGatekeeper()
     : shutdownGatekeeper({ drain: true });
-  const draining = Promise.all([closing, pipelines]).then((): void => {});
+  const draining = Promise.all([closing, pipelines]).then((): void => {
+    // A start already under way when the shutdown began may have launched a
+    // run meanwhile: the second kill, once the requests drained, ends it.
+    killScriptRuns();
+  });
   if (!error) {
     await draining;
     await drainSessionHistoryWrites();

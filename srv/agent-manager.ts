@@ -187,6 +187,7 @@ import {
 } from './lib/additional-read-handlers';
 import { runOutsideAdmission, trackCall } from './lib/admission-scope';
 import { AgentReadServer } from './lib/agent-read-server';
+import { AgentScriptServer } from './lib/agent-script-server';
 import { destinationRequiresCredentials } from './lib/destination-authentication';
 import {
   createHubRagAccess,
@@ -194,6 +195,8 @@ import {
   initHubRagAccess,
 } from './lib/rag-access';
 import { createReadDedupContextStrategy } from './lib/read-dedup';
+import { scriptRunToolDocs } from './lib/script-run-tools';
+import { isScriptRunTool, scriptRunPrincipalOf } from './lib/script-runs';
 import {
   createEnvelopeOwner,
   readOptions,
@@ -944,6 +947,8 @@ const connectionALS = new AsyncLocalStorage<{
   connection: AbapConnectionLike;
   context: HandlerContext;
   readServer: AgentReadServer;
+  /** TEMPORARY(script-runs-handler-exporter): this request's script-run tools. */
+  scriptServer: AgentScriptServer;
   dumpScope?: DumpScope;
   /**
    * Exposition groups the CALLER's roles grant, from `resolveExposition`.
@@ -992,24 +997,46 @@ export function setRequestConnection(
 ): () => Promise<void> {
   const context = requestHandlerContext(connection);
   const readServer = new AgentReadServer(context, exposition ?? []);
+  const scriptServer = new AgentScriptServer(
+    context,
+    exposition ?? [],
+    requestScriptPrincipal(getRequestUserId()),
+  );
   connectionALS.enterWith({
     connection,
     context,
     readServer,
+    scriptServer,
     dumpScope,
     exposition,
   });
-  return () => closeRequestReads(context, readServer);
+  return () => closeRequestReads(context, readServer, scriptServer);
+}
+
+/** TEMPORARY(script-runs-handler-exporter): the request's run principal. */
+function requestScriptPrincipal(
+  userId: string | undefined,
+): string | undefined {
+  return scriptRunPrincipalOf(
+    userId,
+    cds.context?.user?.is?.('system-user') ?? false,
+  );
 }
 
 async function closeRequestReads(
   context: HandlerContext,
   readServer: AgentReadServer,
+  scriptServer: AgentScriptServer,
 ): Promise<void> {
   try {
     await readServer.close();
   } finally {
-    await context.envelopes?.dispose();
+    try {
+      // The request's transport only: the runs it started go on.
+      await scriptServer.close();
+    } finally {
+      await context.envelopes?.dispose();
+    }
   }
 }
 
@@ -1032,13 +1059,18 @@ export function runWithRequestConnection<T>(
 ): Promise<T> {
   const context = requestHandlerContext(connection, session);
   const readServer = new AgentReadServer(context, exposition ?? []);
+  const scriptServer = new AgentScriptServer(
+    context,
+    exposition ?? [],
+    requestScriptPrincipal(session?.userId ?? getRequestUserId()),
+  );
   return connectionALS.run(
-    { connection, context, readServer, dumpScope, exposition },
+    { connection, context, readServer, scriptServer, dumpScope, exposition },
     async () => {
       try {
         return await fn();
       } finally {
-        await closeRequestReads(context, readServer);
+        await closeRequestReads(context, readServer, scriptServer);
       }
     },
   );
@@ -2871,6 +2903,8 @@ export async function buildEmbeddedMcpAdapter(
     entries.map((entry) => [entry.toolDefinition.name, entry.toolDefinition]),
   );
   const toolNames = new Set(definitions.keys());
+  // TEMPORARY(script-runs-handler-exporter): dispatched to the request's script server.
+  for (const def of scriptRunToolDocs()) toolNames.add(def.name);
 
   log.info('Building embedded MCP client', {
     destination: destinationName,
@@ -2983,6 +3017,9 @@ export async function buildEmbeddedMcpAdapter(
       let toolCall: Promise<ToolResultLike>;
       if (useReadServer) {
         toolCall = requestScope.readServer.call(name, args);
+      } else if (isScriptRunTool(name)) {
+        // TEMPORARY(script-runs-handler-exporter)
+        toolCall = requestScope.scriptServer.call(name, args);
       } else {
         const entry = new HandlerExporter({
           ...getHandlerExporterConfig(),
@@ -3044,6 +3081,16 @@ export async function buildEmbeddedMcpAdapter(
       // JSON schema, so it is NOT run through toJsonSchema.
       if (!entries.some((e) => e.toolDefinition.name === 'GetDumpSection')) {
         const def = CLOUD_LOCAL_TOOLS[0];
+        list.push({
+          name: def.name,
+          annotations: def.annotations,
+          description: def.description ?? '',
+          inputSchema: def.inputSchema as ReturnType<typeof toJsonSchema>,
+        });
+      }
+      // TEMPORARY(script-runs-handler-exporter): until HandlerExporter lists them.
+      for (const def of scriptRunToolDocs()) {
+        if (entries.some((e) => e.toolDefinition.name === def.name)) continue;
         list.push({
           name: def.name,
           annotations: def.annotations,

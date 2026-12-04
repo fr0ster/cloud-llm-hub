@@ -4,6 +4,7 @@ import {
   CLOUD_LOCAL_TOOLS,
   mergeCloudLocalTools,
 } from '../../srv/lib/cloud-local-tools';
+import { scriptRunToolDocs } from '../../srv/lib/script-run-tools';
 
 describe('cloud-local-tools', () => {
   it('CLOUD_LOCAL_TOOLS has exactly one entry: GetDumpSection with a dump_id param', () => {
@@ -29,8 +30,12 @@ describe('cloud-local-tools', () => {
       { name: 'GetDumpSection', description: 'x', inputSchema: {} },
     ];
     const merged = mergeCloudLocalTools(existing);
-    expect(merged).toHaveLength(1);
+    expect(merged.filter((t) => t.name === 'GetDumpSection')).toHaveLength(1);
     expect(merged[0].description).toBe('x');
+    // Only the script-run tools (TEMPORARY(script-runs-handler-exporter)) join.
+    expect(merged.slice(1).map((t) => t.name)).toEqual(
+      scriptRunToolDocs().map((t) => t.name),
+    );
   });
 
   it('CLOUD_LOCAL_TOOL_EXPOSITIONS tags GetDumpSection as system', () => {

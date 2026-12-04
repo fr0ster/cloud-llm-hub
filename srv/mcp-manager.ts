@@ -40,7 +40,7 @@ import { describeCaller, resolveExposition } from './lib/exposition';
 import { maskLoginForLog } from './lib/log-mask';
 import { loggerAdapter } from './lib/logger';
 import { longSessionsIfReady } from './lib/long-session';
-import { rawHandlerRegistry } from './lib/raw-handler-registry';
+import { policyHandlerRegistry } from './lib/raw-handler-registry';
 import { safeStop } from './lib/request-connection';
 import {
   requestSystemContextResolver,
@@ -48,6 +48,11 @@ import {
   resolveRequestSystem,
   runWithRequestSystem,
 } from './lib/request-system-context';
+import {
+  hubScriptRunOwner,
+  scriptRunPrincipalOf,
+  scriptRunScope,
+} from './lib/script-runs';
 import {
   createEnvelopeOwner,
   readOptions,
@@ -431,7 +436,17 @@ export async function createMCPServerForRequest(
         session && sapIdentity
           ? sessionReadBuffers.scope(caller.id, session.key, sapIdentity)
           : undefined;
+      const scriptRuns = hubScriptRunOwner();
       const mcpServer = new EmbeddableMcpServer({
+        ...(scriptRuns && {
+          scriptRuns: {
+            owner: scriptRuns,
+            tools: 'full',
+            scope: scriptRunScope(exposition),
+          },
+          // Runs are kept, read and stopped per hub user, never shared.
+          scriptRunPrincipal: scriptRunPrincipalOf(caller.id, caller.technical),
+        }),
         readBuffer,
         envelopes: createEnvelopeOwner(),
         partsPerEnvelope: readOptions().partsPerEnvelope,
@@ -439,7 +454,8 @@ export async function createMCPServerForRequest(
         connection,
         logger: loggerAdapter,
         systemType,
-        handlersRegistry: rawHandlerRegistry(exposition),
+        // The registry a script's calls reach: what this caller's direct calls pass.
+        handlersRegistry: policyHandlerRegistry(exposition),
         systemContextResolver: requestSystemContextResolver,
         systemContextRules: requestSystemContextRules,
         // A transport belongs to one HTTP request; the hub owns session teardown.
