@@ -69,6 +69,8 @@ function verdict(
   call: ScriptToolCall,
 ): ScriptToolVerdict {
   if (!policy) return { allowed: false, words: 'no caller policy is in force' };
+  // The session's own resources: a script passes data by URI like a step.
+  if (isStateTool(call.name)) return { allowed: true };
   if (policy.readsOnly && !call.readOnly)
     return { allowed: false, words: 'an agent script only reads' };
   if (!policy.allowed.has(call.name))
@@ -204,9 +206,14 @@ export async function callStateTool(
     // to the caller, in the library's words; any other failure goes on to
     // the channel's own handling (outages).
     if (error instanceof Error && 'serverRefusal' in error)
-      return wireResult(return_error(error));
+      return failureAnswer(error);
     throw error;
   }
+}
+
+/** A failed call as an answer, in the library's words (plain MCP answers it). */
+export function failureAnswer(error: unknown): ToolResultLike {
+  return wireResult(return_error(error));
 }
 
 /**

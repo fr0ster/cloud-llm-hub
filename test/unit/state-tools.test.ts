@@ -17,6 +17,7 @@ import {
 import { killScriptRuns } from '../../srv/lib/script-runs';
 import {
   callStateTool,
+  failureAnswer,
   hubScriptTools,
   runWithScriptPolicy,
   type ScriptPolicy,
@@ -217,4 +218,15 @@ test('a run keeps the policy in force at its start', (): void => {
   expect(admitted(undefined, 'GetProgram', true)).toBe(
     'no caller policy is in force',
   );
+  // The session's resources are every script's, under any policy.
+  for (const name of ['WriteResource', 'ReadResource', 'ListResources'])
+    expect(admitted(reads, name, false)).toBe('allowed');
+});
+
+test('invalid arguments become an error answer for plain MCP', async (): Promise<void> => {
+  const session = open(registry(), 'alice');
+  const pending = call('WriteResource', {}, session, connectionFor('alice'));
+  const answer = await pending.catch(failureAnswer);
+  expect(answer.isError).toBe(true);
+  expect(answer.content?.[0]?.type).toBe('text');
 });

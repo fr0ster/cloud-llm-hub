@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file. The format 
 - Agent channels run scripts through the library's exporter instead of a library server per call; a script is admitted like the calling worker's direct calls (reads only, within its roles, profile and a checker's read-only ceiling), fixed when the run starts.
 - RunScript, GetScriptRun and the resource tools carry the hub's descriptions: scripts build deterministic pipelines and keep data passed between tools out of the model's context; the executor profile says the same.
 - The session read buffer is unbounded unless LLM_AGENT_READ_BUFFER_MB sets a bound (the library no longer has a default).
+- A script on plain MCP no longer reaches the abapGit tools: the library's exporter serves no abapGit group yet. Direct abapGit calls are unchanged.
 
 ### Fixed
 

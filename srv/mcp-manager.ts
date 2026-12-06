@@ -53,7 +53,12 @@ import {
   readOptions,
   sessionReadBuffers,
 } from './lib/session-read-buffers';
-import { callStateTool, isStateTool, stateToolDocs } from './lib/state-tools';
+import {
+  callStateTool,
+  failureAnswer,
+  isStateTool,
+  stateToolDocs,
+} from './lib/state-tools';
 import { resolveSystemType, type SystemType } from './lib/system-type';
 import { assertToolAllowed } from './lib/tool-authorization';
 import { buildRawToolExpositionMap } from './lib/tool-exposition-map';
@@ -473,6 +478,8 @@ export async function createMCPServerForRequest(
         name: string,
         args: ToolArgs,
       ): Promise<ToolResultLike> => {
+        // Every failure answers the JSON-RPC call, as the server's own
+        // registration does: invalid arguments included.
         const call = (live: typeof session | undefined) =>
           callStateTool(name, args, {
             session: live || undefined,
@@ -488,7 +495,7 @@ export async function createMCPServerForRequest(
               ),
               readsOnly: false,
             },
-          });
+          }).catch(failureAnswer);
         if (!sessions || !session) return call(undefined);
         const result = await sessions.run(session, () => call(session));
         return 'refused' in result
