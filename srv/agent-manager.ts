@@ -121,7 +121,10 @@ import { withToolResultCap } from './lib/tool-result-cap';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { envelopedDescription } from '@mcp-abap-adt/lib/embeddable';
+import {
+  envelopedDescription,
+  LiveSessionKeys,
+} from '@mcp-abap-adt/lib/embeddable';
 import {
   type HandlerContext,
   HandlerExporter,
@@ -187,21 +190,20 @@ import {
 } from './lib/additional-read-handlers';
 import { runOutsideAdmission, trackCall } from './lib/admission-scope';
 import { AgentReadServer } from './lib/agent-read-server';
-import { AgentScriptServer } from './lib/agent-script-server';
 import { destinationRequiresCredentials } from './lib/destination-authentication';
 import {
   createHubRagAccess,
   getHubRagAccess,
   initHubRagAccess,
 } from './lib/rag-access';
+import { readEffectHandlerRegistry } from './lib/raw-handler-registry';
 import { createReadDedupContextStrategy } from './lib/read-dedup';
-import { scriptRunToolDocs } from './lib/script-run-tools';
-import { isScriptRunTool, scriptRunPrincipalOf } from './lib/script-runs';
 import {
   createEnvelopeOwner,
   readOptions,
   sessionReadBuffers,
 } from './lib/session-read-buffers';
+import { callStateTool, isStateTool, stateToolDocs } from './lib/state-tools';
 import {
   connectionSapIdentity,
   connectionSystemType,
@@ -947,8 +949,8 @@ const connectionALS = new AsyncLocalStorage<{
   connection: AbapConnectionLike;
   context: HandlerContext;
   readServer: AgentReadServer;
-  /** TEMPORARY(script-runs-handler-exporter): this request's script-run tools. */
-  scriptServer: AgentScriptServer;
+  /** The hub session this request's stateful tools work in; none: no state. */
+  stateSession?: RequestReadSession;
   dumpScope?: DumpScope;
   /**
    * Exposition groups the CALLER's roles grant, from `resolveExposition`.
@@ -965,6 +967,9 @@ interface RequestReadSession {
   userId: string;
 }
 
+/** One library session per request's read envelopes; retired with them. */
+const requestEnvelopeKeys = new LiveSessionKeys();
+
 function requestHandlerContext(
   connection: AbapConnectionLike,
   session?: RequestReadSession,
@@ -972,7 +977,8 @@ function requestHandlerContext(
   const sessionId = session?.sessionId ?? getRequestSessionId();
   const userId = session?.userId ?? getRequestUserId();
   const sapIdentity = connectionSapIdentity(connection);
-  const envelopeKey = { context: {} };
+  // The request's envelopes live in a library session of their own.
+  const envelopeKey = requestEnvelopeKeys.begin();
   return {
     connection,
     logger: loggerAdapter,
@@ -997,45 +1003,39 @@ export function setRequestConnection(
 ): () => Promise<void> {
   const context = requestHandlerContext(connection);
   const readServer = new AgentReadServer(context, exposition ?? []);
-  const scriptServer = new AgentScriptServer(
-    context,
-    exposition ?? [],
-    requestScriptPrincipal(getRequestUserId()),
-  );
   connectionALS.enterWith({
     connection,
     context,
     readServer,
-    scriptServer,
+    stateSession: requestStateSession(),
     dumpScope,
     exposition,
   });
-  return () => closeRequestReads(context, readServer, scriptServer);
+  return () => closeRequestReads(context, readServer);
 }
 
-/** TEMPORARY(script-runs-handler-exporter): the request's run principal. */
-function requestScriptPrincipal(
-  userId: string | undefined,
-): string | undefined {
-  return scriptRunPrincipalOf(
-    userId,
-    cds.context?.user?.is?.('system-user') ?? false,
-  );
+/** The request's hub session, where its stateful tools keep their state. */
+function requestStateSession(
+  session?: RequestReadSession,
+): RequestReadSession | undefined {
+  const sessionId = session?.sessionId ?? getRequestSessionId();
+  const userId = session?.userId ?? getRequestUserId();
+  return sessionId && userId ? { sessionId, userId } : undefined;
 }
 
 async function closeRequestReads(
   context: HandlerContext,
   readServer: AgentReadServer,
-  scriptServer: AgentScriptServer,
 ): Promise<void> {
+  // The runs and resources of the request's calls stay with its hub session.
   try {
     await readServer.close();
   } finally {
     try {
-      // The request's transport only: the runs it started go on.
-      await scriptServer.close();
-    } finally {
       await context.envelopes?.dispose();
+    } finally {
+      const key = context.envelopeKey?.();
+      if (key) await requestEnvelopeKeys.retire(key)?.end(async () => {});
     }
   }
 }
@@ -1059,18 +1059,20 @@ export function runWithRequestConnection<T>(
 ): Promise<T> {
   const context = requestHandlerContext(connection, session);
   const readServer = new AgentReadServer(context, exposition ?? []);
-  const scriptServer = new AgentScriptServer(
-    context,
-    exposition ?? [],
-    requestScriptPrincipal(session?.userId ?? getRequestUserId()),
-  );
   return connectionALS.run(
-    { connection, context, readServer, scriptServer, dumpScope, exposition },
+    {
+      connection,
+      context,
+      readServer,
+      stateSession: requestStateSession(session),
+      dumpScope,
+      exposition,
+    },
     async () => {
       try {
         return await fn();
       } finally {
-        await closeRequestReads(context, readServer, scriptServer);
+        await closeRequestReads(context, readServer);
       }
     },
   );
@@ -2904,8 +2906,8 @@ export async function buildEmbeddedMcpAdapter(
     entries.map((entry) => [entry.toolDefinition.name, entry.toolDefinition]),
   );
   const toolNames = new Set(definitions.keys());
-  // TEMPORARY(script-runs-handler-exporter): dispatched to the request's script server.
-  for (const def of scriptRunToolDocs()) toolNames.add(def.name);
+  // Dispatched to the binding of the request's hub session (state-tools.ts).
+  for (const def of stateToolDocs()) toolNames.add(def.name);
 
   log.info('Building embedded MCP client', {
     destination: destinationName,
@@ -3018,9 +3020,25 @@ export async function buildEmbeddedMcpAdapter(
       let toolCall: Promise<ToolResultLike>;
       if (useReadServer) {
         toolCall = requestScope.readServer.call(name, args);
-      } else if (isScriptRunTool(name)) {
-        // TEMPORARY(script-runs-handler-exporter)
-        toolCall = requestScope.scriptServer.call(name, args);
+      } else if (isStateTool(name)) {
+        const state = requestScope.stateSession;
+        toolCall = callStateTool(name, args, {
+          session:
+            state && longSessionsIfReady()?.get(state.userId, state.sessionId),
+          userId: state?.userId ?? '',
+          context: effectiveContext,
+          // Fixed here, in the calling worker's context: its roles, profile
+          // and a checker's read-only ceiling; an agent's script only reads.
+          policy: {
+            allowed: new Set(
+              readEffectHandlerRegistry(requestScope.exposition ?? [])
+                .getHandlerGroups()
+                .flatMap((group) => group.getHandlers())
+                .map((entry) => entry.toolDefinition.name),
+            ),
+            readsOnly: true,
+          },
+        });
       } else {
         const entry = new HandlerExporter({
           ...getHandlerExporterConfig(),
@@ -3089,8 +3107,8 @@ export async function buildEmbeddedMcpAdapter(
           inputSchema: def.inputSchema as ReturnType<typeof toJsonSchema>,
         });
       }
-      // TEMPORARY(script-runs-handler-exporter): until HandlerExporter lists them.
-      for (const def of scriptRunToolDocs()) {
+      // The hub's descriptions; the listed entries carry no stateful tool.
+      for (const def of stateToolDocs()) {
         if (entries.some((e) => e.toolDefinition.name === def.name)) continue;
         list.push({
           name: def.name,

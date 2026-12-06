@@ -2,6 +2,7 @@ import { isReadOnlyTools, profileToolAllowed } from '../request-session';
 import { submitVerdictTool } from './checker-verdict-tool';
 import { allowsReadOnlyEffect } from './dialogue-rag-scope';
 import { isRagTool, ragToolEffect } from './rag-tool-catalogue';
+import { stateToolNames } from './state-tool-names';
 /**
  * Execution-time authorization for MCP tools.
  *
@@ -116,6 +117,7 @@ export function isReadOnlyTool(
 ): boolean {
   if (name === submitVerdictTool.name) return true;
   if (isRagTool(name)) return ragToolEffect(name) === 'read';
+  if (stateToolNames().has(name)) return true;
   if (
     [
       'RuntimeRunClass',
@@ -158,10 +160,6 @@ export function isReadOnlyTool(
       'MemorySnapshotDelta',
       'CreateReadEnvelope',
       'ExecuteReadEnvelope',
-      // TEMPORARY(script-runs-handler-exporter): agent scripts reach only the
-      // caller's read tools (agent-script-server.ts).
-      'RunScript',
-      'StopScript',
       'DiscardReadEnvelope',
       'RunUnitTest',
       'RunATC',

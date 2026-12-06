@@ -5,7 +5,7 @@ import {
   scriptRunner,
   scriptRunsSupported,
 } from '@mcp-abap-adt/script-runs';
-import type { ExpositionLevel } from './exposition';
+import { HubResourceStore } from './hub-resource-store';
 import { logger } from './logger';
 
 /**
@@ -38,6 +38,8 @@ function createOwner(): ScriptRunOwner | undefined {
   try {
     return new HubScriptRunOwner({
       store: new InMemoryScriptRuns({ prefix: 'clh-' }),
+      // Session resources: a script's and the session's tools reach them.
+      resources: new HubResourceStore(),
       runner: scriptRunner(launchConfiguration()),
     });
   } catch {
@@ -68,35 +70,4 @@ export function hubScriptRunOwner(): ScriptRunOwner | undefined {
 export function killScriptRuns(): void {
   closed = true;
   owner?.killAll();
-}
-
-/**
- * Whose a run is: the hub user. A technical client (client credentials)
- * runs as CAP's shared `system` id, so it gets no principal and the library
- * refuses its runs (`script_owner_unknown`): no client reads another's run.
- */
-export function scriptRunPrincipalOf(
-  userId: string | undefined,
-  technical: boolean,
-): string | undefined {
-  if (technical || !userId || userId === 'anonymous') return undefined;
-  return userId;
-}
-
-/**
- * Which script-run tools a caller's roles get: a role that changes the
- * system runs scripts over every tool it has; a read-only role's scripts
- * reach only its read tools (the library's `-ro` semantics).
- */
-export function scriptRunScope(
-  exposition: readonly ExpositionLevel[],
-): 'all' | 'reads' {
-  return exposition.includes('high') ? 'all' : 'reads';
-}
-
-/** The script tools; a script calls none of them. */
-export const SCRIPT_RUN_TOOLS = ['RunScript', 'GetScriptRun', 'StopScript'];
-
-export function isScriptRunTool(name: string): boolean {
-  return SCRIPT_RUN_TOOLS.includes(name);
 }

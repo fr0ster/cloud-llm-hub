@@ -25,6 +25,7 @@ import {
 import { AdditionalReadHandlersGroup } from './additional-read-handlers';
 import type { ExpositionLevel } from './exposition';
 import { SYSTEM_TOOLS_THAT_WRITE } from './exposition';
+import { stateToolNames } from './state-tool-names';
 
 /** Minimal logger the handler groups need to be constructed. */
 export interface QuietLogger {
@@ -103,6 +104,8 @@ export function buildToolExpositionMap(
     'GetObjectOutline',
   ])
     map.set(tool, 'readonly');
+  // Hub session state changes no SAP object; script calls have their own admission.
+  for (const name of stateToolNames()) map.set(name, 'readonly');
   return map;
 }
 
@@ -115,10 +118,6 @@ export function buildRawToolExpositionMap(): Map<string, ExpositionLevel> {
   for (const { toolDefinition } of abapGitWriteEntries()) {
     map.set(toolDefinition.name, 'high');
   }
-  // Script runs: every role; a reader's runs reach only its own tools (the
-  // registry the library is given), a developer's every tool of its roles.
-  for (const name of ['RunScript', 'GetScriptRun', 'StopScript'])
-    map.set(name, 'readonly');
   return map;
 }
 

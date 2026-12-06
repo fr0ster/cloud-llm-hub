@@ -354,16 +354,14 @@ test.each([false, true])(
   },
 );
 
-test('plain MCP script runs belong to the hub user, read-only for a reader', async (): Promise<void> => {
+test('the per-request plain MCP instance keeps no state: runs live in the hub session', async (): Promise<void> => {
   const runtime = await start();
   try {
     const owner = await createMCPServerForRequest(express.request);
     try {
       const options = optionsSeen[0];
-      if (options.scriptRuns === undefined) return; // Node < 22.13: none offered
-      expect(options.scriptRunPrincipal).toBe('reader');
-      expect(options.scriptRuns.scope).toBe('reads');
-      expect(options.scriptRuns.tools).toBe('full');
+      expect(options.scriptRuns).toBeUndefined();
+      expect(options.scriptRunPrincipal).toBeUndefined();
     } finally {
       await owner.cleanup();
     }

@@ -1,10 +1,11 @@
-// TEMPORARY(script-runs-handler-exporter): what an agent's script may call,
-// on the library's real handler groups.
+// What a script may call (the policy of state-tools.ts), on the library's
+// real handler groups.
 import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
 import {
   policyHandlerRegistry,
   readEffectHandlerRegistry,
 } from '../../srv/lib/raw-handler-registry';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 import {
   assertToolAllowed,
   isReadOnlyTool,
@@ -59,9 +60,20 @@ test('a developer script still reads the source in parts', (): void => {
   );
 });
 
-test('a reader on plain MCP may list and call the script-run tools', (): void => {
+test('a reader on plain MCP may list and call the stateful tools', (): void => {
   const map = buildRawToolExpositionMap();
-  for (const name of ['RunScript', 'GetScriptRun', 'StopScript'])
+  const names = [...stateToolNames()];
+  expect(names.sort()).toEqual([
+    'DiscardResource',
+    'GetScriptRun',
+    'ListResources',
+    'ReadResource',
+    'RunScript',
+    'StopScript',
+    'WriteResource',
+  ]);
+  // Raw MCP authorizes without annotations.
+  for (const name of names)
     expect(() =>
       assertToolAllowed(name, map.get(name), ['readonly', 'search']),
     ).not.toThrow();

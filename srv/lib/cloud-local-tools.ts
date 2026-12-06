@@ -1,8 +1,5 @@
 import type { ToolDocInput } from '../agent-manager';
-import {
-  SCRIPT_RUN_TOOL_EXPOSITIONS,
-  scriptRunToolDocs,
-} from './script-run-tools';
+import { stateToolDocs } from './state-tools';
 
 /**
  * Cloud-local tools: MCP tools implemented in THIS repo (not by the
@@ -36,9 +33,9 @@ export const CLOUD_LOCAL_TOOLS: ToolDocInput[] = [
  */
 export function mergeCloudLocalTools(tools: ToolDocInput[]): ToolDocInput[] {
   const existingNames = new Set(tools.map((t) => t.name));
-  // TEMPORARY(script-runs-handler-exporter): the script-run tools join here
-  // until HandlerExporter serves them.
-  const toAppend = [...CLOUD_LOCAL_TOOLS, ...scriptRunToolDocs()].filter(
+  // The stateful tools join with the hub's descriptions: the agent channels
+  // dispatch them to the session's binding (state-tools.ts).
+  const toAppend = [...CLOUD_LOCAL_TOOLS, ...stateToolDocs()].filter(
     (t) => !existingNames.has(t.name),
   );
   return [...tools, ...toAppend];
@@ -51,6 +48,4 @@ export function mergeCloudLocalTools(tools: ToolDocInput[]): ToolDocInput[] {
  */
 export const CLOUD_LOCAL_TOOL_EXPOSITIONS: Record<string, string> = {
   GetDumpSection: 'system',
-  // TEMPORARY(script-runs-handler-exporter)
-  ...SCRIPT_RUN_TOOL_EXPOSITIONS,
 };

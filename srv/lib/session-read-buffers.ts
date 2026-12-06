@@ -1,5 +1,4 @@
 import {
-  DEFAULT_READ_BUFFER_MB,
   InstanceEnvelopes,
   InstanceReadBuffer,
   type ReadBufferScope,
@@ -50,7 +49,8 @@ export function readOptions(
     );
   return {
     enabled: enabled !== 'false',
-    maxMegabytes: maxMegabytes ?? DEFAULT_READ_BUFFER_MB,
+    // Unset: the library's buffer is unbounded.
+    maxMegabytes,
     openEnvelopes: readPositiveIntFrom(env, 'LLM_AGENT_BATCH_OPEN_ENVELOPES'),
     keepRawParts: rawParts === 'true',
     partsPerEnvelope: readPositiveIntFrom(
