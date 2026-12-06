@@ -299,3 +299,67 @@ test('lists writes with outcomes and compact read citations for the current jour
   expect(journalOutcome(journal[4])).toBe('succeeded');
   expect(writeActions(rec.getToolJournal('other-turn'))).toBeUndefined();
 });
+
+function read(
+  system: 'sap' | 'rag',
+  name: string,
+  args: Record<string, unknown>,
+  content: JournalEntry['result']['content'],
+  isError = false,
+): JournalEntry {
+  return {
+    call: { id: 'read', name, arguments: args },
+    result: { content, isError },
+    answered: true,
+    write: false,
+    system,
+  };
+}
+
+test('a search cites each hit by collection and record', () => {
+  const entry = read(
+    'rag',
+    'rag_search',
+    { query: 'x', collections: ['session/notes'] },
+    {
+      hits: [
+        { collection: 'session/notes', id: 'r1', text: 'a', score: 0.9 },
+        { collection: 'user/specs', id: 'r2', text: 'b', score: 0.5 },
+      ],
+    },
+  );
+  expect(journalTargets(entry)).toEqual([
+    { scope: 'session', collection: 'notes', record: 'r1' },
+    { scope: 'user', collection: 'specs', record: 'r2' },
+  ]);
+});
+
+test('a search without hits cites the collections it searched', () => {
+  const entry = read(
+    'rag',
+    'rag_search',
+    { query: 'x', collections: ['session/notes'] },
+    { hits: [] },
+  );
+  expect(journalTargets(entry)).toEqual([
+    { scope: 'session', collection: 'notes' },
+  ]);
+});
+
+test("a script run's failure is what GetScriptRun read, not a failed read", () => {
+  const failedRun = read(
+    'sap',
+    'GetScriptRun',
+    { handle: 'clh-1' },
+    { state: 'failed', error: { message: 'script exception' } },
+  );
+  expect(journalOutcome(failedRun)).toBe('succeeded');
+  const refused = read(
+    'sap',
+    'GetScriptRun',
+    { handle: 'clh-1' },
+    { error: 'unknown handle' },
+    true,
+  );
+  expect(journalOutcome(refused)).toBe('failed');
+});

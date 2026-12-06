@@ -286,9 +286,17 @@ const ragWriteConfirmations: Readonly<Record<string, z.ZodType>> = {
   }),
 };
 
+/**
+ * Reads whose answer describes another thing's state: a script run's `error`
+ * or `failed` state is what the read found, not a failure of the read.
+ */
+const stateReads = new Set(['GetScriptRun']);
+
 export function journalOutcome(entry: JournalEntry): JournalOutcome {
   if (!entry.answered) return 'unconfirmed';
   const data = journalPayload(entry.result.content);
+  if (!entry.write && stateReads.has(entry.call.name))
+    return entry.result.isError ? 'failed' : 'succeeded';
   const result = resultFields.safeParse(data).data;
   if (
     entry.write &&
@@ -464,12 +472,16 @@ const ragResult = z.object({
   recordIds: z.array(name).optional(),
   id: name.optional(),
 });
+const ragHits = z.object({
+  hits: z.array(z.object({ collection: z.string(), id: name })),
+});
 const ragArguments = z.object({
   record: name.optional(),
   id: name.optional(),
   name: name.optional(),
   scope: collectionAddress.shape.scope.optional(),
   collection: z.union([collectionAddress, name]).optional(),
+  collections: z.array(z.union([collectionAddress, name])).optional(),
   to: collectionAddress.optional(),
   records: z.array(name).optional(),
 });
@@ -494,6 +506,21 @@ function ragTargets(entry: JournalEntry, data: Json | undefined): RagTarget[] {
   const { name: tool, arguments: args } = entry.call;
   const result = ragResult.safeParse(data).data;
   const input = ragArguments.safeParse(args).data;
+  // A search names what it found: each hit's collection and record; without
+  // hits, the collections it searched.
+  const hits = ragHits.safeParse(data).data?.hits;
+  if (hits) {
+    const found = hits.flatMap((hit) => {
+      const at = address(hit.collection);
+      return at ? [{ ...at, record: hit.id }] : [];
+    });
+    if (found.length) return found;
+    return (input?.collections ?? []).flatMap((collection) => {
+      const at =
+        typeof collection === 'string' ? address(collection) : collection;
+      return at ? [at] : [];
+    });
+  }
   const returned =
     tool === 'collection_set_enabled' ? result?.id : result?.collection;
   const requested =
