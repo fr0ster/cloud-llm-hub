@@ -1,4 +1,15 @@
-import { buildToolDocs } from '../../srv/agent-manager';
+import {
+  buildToolDocs,
+  listToolDefsFromExporter,
+} from '../../srv/agent-manager';
+
+function listed(name: string) {
+  const definition = listToolDefsFromExporter().find(
+    (tool) => tool.name === name,
+  );
+  if (!definition) throw new Error(`${name} is not listed`);
+  return definition;
+}
 
 // Tool names deliberately not present in tool-intents.json → exercise the
 // deterministic uncached base-text + Workflow-hints path without depending on
@@ -74,16 +85,22 @@ describe('buildToolDocs', () => {
 
   it('a tool present in tool-intents.json is marked cached with its enriched Intent text', () => {
     // GetTableContents ships enriched in tool-intents.json.
-    const { entries } = buildToolDocs([
+    const { entries } = buildToolDocs([listed('GetTableContents')]);
+    const e = byName(entries, 'GetTableContents');
+    expect(e.cached).toBe(true);
+    expect(e.text).toContain('\nIntent:');
+  });
+
+  it('a changed description invalidates the cached intent', () => {
+    const { entries, uncached } = buildToolDocs([
       {
         name: 'GetTableContents',
         description: 'x',
         inputSchema: { type: 'object', properties: {} },
       },
     ]);
-    const e = byName(entries, 'GetTableContents');
-    expect(e.cached).toBe(true);
-    expect(e.text).toContain('\nIntent:');
+    expect(byName(entries, 'GetTableContents').cached).toBe(false);
+    expect(byName(uncached, 'GetTableContents').description).toBe('x');
   });
 
   it('supplement subset keeps FULL-set Workflow hints (regression: sibling in bundle, only Create supplemented)', () => {
@@ -113,7 +130,7 @@ it('puts object keywords first only for writer tools and isolates unit tests', (
       description: 'Create a CDS view unit test',
       inputSchema: {},
     },
-    { name: 'GetTable', description: 'reader text', inputSchema: {} },
+    listed('GetTable'),
   ]).entries;
   expect(byName(docs, 'CreateDdl').text).toMatch(
     /^Tool: CreateDdl\nObjects: CDS view/,

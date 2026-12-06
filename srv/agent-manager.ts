@@ -1827,7 +1827,8 @@ export function buildToolDocs(tools: ToolDocInput[]): {
   const uncached: ToolDocBasicEntry[] = [];
   const entries = basicEntries.map((t) => {
     const cached = cache?.[t.name];
-    if (cached?.enriched?.includes('\nIntent:')) {
+    // A changed description invalidates the cached intent.
+    if (cached?.text === t.text && cached.enriched?.includes('\nIntent:')) {
       return { name: t.name, text: cached.enriched, cached: true };
     }
     uncached.push(t);
