@@ -309,7 +309,7 @@ export function createCheckerWorker(
                 systemPrompt,
                 'Verify only the cited evidence below. Sources establish what the record says. Use the hub source and trust tags in cited.provenance when weighing the cited content. A write requires a succeeded write call for the claimed operation and target. A read (cited.write is false) establishes observed facts only, never that a write occurred, regardless of claim kind.',
                 'Submit exactly one finding per input claim, in order, through submit_verdict. Copy the claim and citation exactly. An evidence issue is unsupported. Pass requires all findings to be confirmed.',
-                'For a batch check, include count as the number of distinct expected items whose results the cited evidence confirms.',
+                "For a batch check, identify each claim's batch and item with the fields batch and item. Include count as the number of distinct expected items whose results the cited evidence confirms.",
               ].join('\n'),
             },
             {
@@ -349,6 +349,8 @@ export function createCheckerWorker(
         };
       const findings = parsed.data.findings.map((finding, index) => ({
         ...finding,
+        batch: claims[index].batch,
+        item: claims[index].item,
         reason: evidence[index].issue ?? finding.reason,
       }));
       return {

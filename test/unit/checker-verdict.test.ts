@@ -18,6 +18,7 @@ import {
 import {
   type CheckerClaim,
   type CheckerVerdict,
+  checkerClaimsSchema,
   verdictSchema,
 } from '../../srv/lib/checker-verdict-schema';
 import { runWithDialogueRagTools } from '../../srv/lib/dialogue-rag-scope';
@@ -508,6 +509,86 @@ test.each(['read', 'write'] as const)(
     });
   },
 );
+
+test.each([
+  readClaim,
+  {
+    claim: 'The report was read.',
+    system: 'rag',
+    kind: 'read',
+    target: { scope: 'session', collection: 'notes', record: 'report' },
+    evidence: { callId: 'read-report' },
+  },
+  source,
+] satisfies CheckerClaim[])(
+  'accepts only the optional batch and item fields on $system claims',
+  (claim) => {
+    const batchClaim = { ...claim, batch: 'batch-1', item: 'A' };
+    expect(checkerClaimsSchema.parse([batchClaim])).toEqual([batchClaim]);
+    expect(checkerClaimsSchema.parse([claim])).toEqual([claim]);
+    expect(
+      checkerClaimsSchema.safeParse([{ ...batchClaim, batch: '' }]).success,
+    ).toBe(false);
+    expect(
+      checkerClaimsSchema.safeParse([{ ...batchClaim, item: '' }]).success,
+    ).toBe(false);
+    expect(
+      checkerClaimsSchema.safeParse([{ ...batchClaim, extra: 'value' }])
+        .success,
+    ).toBe(false);
+  },
+);
+
+test('verifies a batch item cited to a script-run result', async () => {
+  const scriptEntry: JournalEntry = {
+    ...readEntry,
+    call: { id: 'script-run', name: 'GetScriptRun', arguments: {} },
+    result: { content: { method: 'GREET', length: 3 } },
+  };
+  const batchClaim: CheckerClaim = {
+    claim: 'GREET has length 3.',
+    system: 'sap',
+    kind: 'read',
+    target: { type: 'tool', name: 'GetScriptRun' },
+    evidence: { callId: scriptEntry.call.id },
+    batch: 'method-lengths',
+    item: 'GREET',
+  };
+  const verdict: CheckerVerdict = {
+    verdict: 'pass',
+    count: 1,
+    findings: [finding(batchClaim, 'confirmed')],
+  };
+  const { worker, llm } = checker(verdict);
+  const result = await withCheckerBrief(
+    {
+      claims: JSON.stringify([batchClaim]),
+      journal: new Map([[scriptEntry.call.id, scriptEntry]]),
+    },
+    () => worker.run(input),
+  );
+  expect(verdictSchema.parse(JSON.parse(result.output))).toEqual({
+    ...verdict,
+    findings: [
+      { ...verdict.findings[0], batch: 'method-lengths', item: 'GREET' },
+    ],
+  });
+  const [messages] = jest.mocked(llm.chat).mock.calls[0];
+  expect(JSON.parse(messages[1].content ?? '')).toMatchObject([
+    {
+      ...batchClaim,
+      cited: { content: scriptEntry.result.content, write: false },
+    },
+  ]);
+  const rejected = await worker.run({
+    ...input,
+    task: JSON.stringify([{ ...batchClaim, extra: 'value' }]),
+  });
+  expect(rejected.output).toBe(
+    'unusable verdict: expected a JSON list of cited claims',
+  );
+  expect(llm.chat).toHaveBeenCalledTimes(1);
+});
 
 test('preserves the verified item count in the verdict output for a batch check', async () => {
   const batchItem: CheckerClaim = {

@@ -7,7 +7,8 @@ const citationSchema = z.strictObject({
   recordId: text.optional(),
   quote: text.optional(),
 });
-const claim = { claim: text, evidence: citationSchema };
+const batchFields = { batch: text.optional(), item: text.optional() };
+const claim = { claim: text, evidence: citationSchema, ...batchFields };
 const journalClaim = { ...claim, kind: z.enum(['read', 'write']).optional() };
 export const checkerClaimsSchema = z
   .array(
@@ -40,6 +41,7 @@ export const verdictToolSchema = z.strictObject({
     .array(
       z.strictObject({
         claim: text,
+        ...batchFields,
         status: z.enum(['confirmed', 'refuted', 'unsupported']),
         evidence: citationSchema,
         reason: text,
