@@ -4,9 +4,18 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- Session resources (@mcp-abap-adt/lib 26.5): WriteResource, ReadResource, ListResources and DiscardResource keep text under a URI for the hub session, so steps and scripts pass data by URI instead of through the conversation; RunScript runs a saved script by script_uri. Resources live in memory and end with their hub session; one resource holds up to 4 MiB by default (MCP_RESOURCE_MAX_MB, --resource-max-mb).
+
 ### Changed
 
-- Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.3.0. No tool, schema or description the hub serves changes; the committed tool bundle still matches.
+- Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.5.3 and adt-clients to 49.1.1.
+- Script runs and resources belong to the hub session and to the SAP system and user they were started with, on every channel and for technical clients too: another session, another SAP login or another destination sees none of them, and the session's close stops its runs and discards its resources. A call without a hub session (x-clh-session) is refused long_session_required. The library's own SessionOpen and SessionClose are not served: the hub session is the long session.
+- Agent channels run scripts through the library's exporter instead of a library server per call; a script is admitted like the calling worker's direct calls (reads only, within its roles, profile and a checker's read-only ceiling), fixed when the run starts.
+- RunScript, GetScriptRun and the resource tools carry the hub's descriptions: scripts build deterministic pipelines and keep data passed between tools out of the model's context; the executor profile says the same.
+- The session read buffer is unbounded unless LLM_AGENT_READ_BUFFER_MB sets a bound (the library no longer has a default).
+- A script on plain MCP no longer reaches the abapGit tools: the library's exporter serves no abapGit group yet. Direct abapGit calls are unchanged.
 
 ### Fixed
 

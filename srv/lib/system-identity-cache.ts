@@ -46,17 +46,28 @@ export class SystemIdentityCache {
 export const systemIdentityCache = new SystemIdentityCache();
 const sessions = new WeakMap<
   IAbapConnection,
-  { session?: SessionKey; systemType: SystemType }
+  {
+    session?: SessionKey;
+    systemType: SystemType;
+    identityParts?: IdentityParts;
+    jwtFromHubBearer: boolean;
+  }
 >();
 const pending = new Map<string, Promise<SystemIdentity>>();
 
-/** Hash credentials; decode JWT payloads only for expiry. Never retain tokens. */
-export function systemIdentitySession(input: {
+interface SystemIdentityInput {
   sapConfig: SapConfig;
   destinationName?: string;
   authenticationType?: string;
   jwt?: string;
-}): SessionKey | undefined {
+}
+
+type IdentityParts = [string, string, string, string];
+
+/** Hash credentials; decode JWT payloads only for expiry. Never retain tokens. */
+function systemIdentityDetails(
+  input: SystemIdentityInput,
+): { parts: IdentityParts; expiresAt: number } | undefined {
   const { sapConfig, destinationName, authenticationType, jwt } = input;
   if (!sapConfig.url) return undefined;
   let systemUrl: string;
@@ -127,27 +138,68 @@ export function systemIdentitySession(input: {
     }
   }
   return {
-    key: JSON.stringify([
+    parts: [
       systemUrl,
       sapConfig.client ?? '',
       destinationName ?? '',
       principal,
-    ]),
+    ],
     expiresAt,
   };
 }
 
+export function systemIdentitySession(
+  input: SystemIdentityInput,
+): SessionKey | undefined {
+  const identity = systemIdentityDetails(input);
+  return (
+    identity && {
+      key: JSON.stringify(identity.parts),
+      expiresAt: identity.expiresAt,
+    }
+  );
+}
+
 export function bindSystemIdentity(
   connection: IAbapConnection,
-  input: Parameters<typeof systemIdentitySession>[0] & {
+  input: SystemIdentityInput & {
     systemType?: SystemType;
+    jwtFromHubBearer?: boolean;
   },
 ): void {
-  const session = systemIdentitySession(input);
+  const identity = systemIdentityDetails(input);
   const systemType = input.systemType ?? 'onprem';
   // Keep differently declared kinds out of each other's cache and pending lookup.
-  if (session) session.key = JSON.stringify([systemType, session.key]);
-  sessions.set(connection, { session, systemType });
+  const session = identity && {
+    key: JSON.stringify([systemType, JSON.stringify(identity.parts)]),
+    expiresAt: identity.expiresAt,
+  };
+  sessions.set(connection, {
+    session,
+    systemType,
+    identityParts: identity?.parts,
+    // `jwt` is the hub bearer at every call site: a SAP token equal to it is
+    // the hub caller's own, any other (x-sap-jwt-token) keeps its hash.
+    jwtFromHubBearer:
+      input.jwtFromHubBearer ??
+      (!!input.jwt && input.sapConfig.jwtToken === input.jwt),
+  });
+}
+
+/** A hub bearer refresh preserves state ownership, but never the identity cache. */
+export function stateBindingKey(
+  connection: IAbapConnection,
+  hubUserId: string,
+): string | undefined {
+  const identity = sessions.get(connection);
+  if (!identity?.session || !identity.identityParts) return undefined;
+  const [url, client, destination, principal] = identity.identityParts;
+  if (!identity.jwtFromHubBearer || !principal.startsWith('jwt:'))
+    return identity.session.key;
+  return JSON.stringify([
+    identity.systemType,
+    JSON.stringify([url, client, destination, `jwt-user:${hubUserId}`]),
+  ]);
 }
 
 export function connectionSapIdentity(

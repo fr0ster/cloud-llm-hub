@@ -93,6 +93,7 @@
     "DescribeByList": null,
     "DiscardBackgroundRun": null,
     "DiscardReadEnvelope": null,
+    "DiscardResource": null,
     "ExecuteReadEnvelope": null,
     "GetATCFindings": null,
     "GetATCResult": null,
@@ -194,12 +195,14 @@
     "ListFunctionGroupIncludes": "functionGroup",
     "ListFunctionModules": "functionGroup",
     "ListReadEnvelopes": null,
+    "ListResources": null,
     "ListServiceBindingTypes": "service",
     "ListTransports": "transport",
     "MemorySnapshotDelta": null,
     "MemorySnapshotGet": null,
     "MemorySnapshotList": null,
     "MoveTransportObjects": "transport",
+    "ReadResource": null,
     "ReadTransportActionLog": "transport",
     "ReadTransportObjects": "transport",
     "RemoveTransportObject": "transport",
@@ -259,6 +262,7 @@
     "UpdateTextElements": "textElements",
     "UpdateTypeGroup": "typeGroup",
     "UpdateUnitTest": "unitTest",
-    "ValidateServiceBinding": "service"
+    "ValidateServiceBinding": "service",
+    "WriteResource": null
   }
 }

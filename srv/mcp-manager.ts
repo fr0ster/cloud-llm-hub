@@ -49,15 +49,16 @@ import {
   runWithRequestSystem,
 } from './lib/request-system-context';
 import {
-  hubScriptRunOwner,
-  scriptRunPrincipalOf,
-  scriptRunScope,
-} from './lib/script-runs';
-import {
   createEnvelopeOwner,
   readOptions,
   sessionReadBuffers,
 } from './lib/session-read-buffers';
+import {
+  callStateTool,
+  failureAnswer,
+  isStateTool,
+  stateToolDocs,
+} from './lib/state-tools';
 import { resolveSystemType, type SystemType } from './lib/system-type';
 import { assertToolAllowed } from './lib/tool-authorization';
 import { buildRawToolExpositionMap } from './lib/tool-exposition-map';
@@ -436,17 +437,9 @@ export async function createMCPServerForRequest(
         session && sapIdentity
           ? sessionReadBuffers.scope(caller.id, session.key, sapIdentity)
           : undefined;
-      const scriptRuns = hubScriptRunOwner();
+      // Script runs and resources are not this instance's: they live in the
+      // binding of the request's hub session (state-tools.ts), dispatched below.
       const mcpServer = new EmbeddableMcpServer({
-        ...(scriptRuns && {
-          scriptRuns: {
-            owner: scriptRuns,
-            tools: 'full',
-            scope: scriptRunScope(exposition),
-          },
-          // Runs are kept, read and stopped per hub user, never shared.
-          scriptRunPrincipal: scriptRunPrincipalOf(caller.id, caller.technical),
-        }),
         readBuffer,
         envelopes: createEnvelopeOwner(),
         partsPerEnvelope: readOptions().partsPerEnvelope,
@@ -454,7 +447,6 @@ export async function createMCPServerForRequest(
         connection,
         logger: loggerAdapter,
         systemType,
-        // The registry a script's calls reach: what this caller's direct calls pass.
         handlersRegistry: policyHandlerRegistry(exposition),
         systemContextResolver: requestSystemContextResolver,
         systemContextRules: requestSystemContextRules,
@@ -479,6 +471,41 @@ export async function createMCPServerForRequest(
         enableDnsRebindingProtection: false,
       });
 
+      // A run started in one request is read in the next one of the same
+      // hub session: the call goes to that session's binding, serialised
+      // with the session's other calls. No session, no state.
+      const stateCall = async (
+        name: string,
+        args: ToolArgs,
+      ): Promise<ToolResultLike> => {
+        // Every failure answers the JSON-RPC call, as the server's own
+        // registration does: invalid arguments included.
+        const call = (live: typeof session | undefined) =>
+          callStateTool(name, args, {
+            session: live || undefined,
+            userId: caller.id,
+            context: { connection, logger: loggerAdapter, readBuffer },
+            // What this caller's direct calls pass, writes included.
+            policy: {
+              allowed: new Set(
+                policyHandlerRegistry(exposition)
+                  .getHandlerGroups()
+                  .flatMap((group) => group.getHandlers())
+                  .map((entry) => entry.toolDefinition.name),
+              ),
+              readsOnly: false,
+            },
+          }).catch(failureAnswer);
+        if (!sessions || !session) return call(undefined);
+        const result = await sessions.run(session, () => call(session));
+        return 'refused' in result
+          ? {
+              isError: true,
+              content: [{ type: 'text', text: result.refused }],
+            }
+          : result;
+      };
+
       const policyMap = buildRawToolExpositionMap();
       const allowedTool = (name: string) => {
         assertToolAllowed(name, policyMap.get(name), exposition);
@@ -493,11 +520,16 @@ export async function createMCPServerForRequest(
           'tools' in message.result &&
           Array.isArray(message.result.tools)
         ) {
+          const listed: { name: string }[] = message.result.tools;
+          // The stateful tools with the hub's descriptions (state-tools.ts).
+          const stateTools = stateToolDocs().filter(
+            (doc) => !listed.some((tool) => tool.name === doc.name),
+          );
           message = {
             ...message,
             result: {
               ...message.result,
-              tools: message.result.tools.filter((tool: { name: string }) => {
+              tools: [...listed, ...stateTools].filter((tool) => {
                 try {
                   allowedTool(tool.name);
                   return true;
@@ -650,6 +682,19 @@ export async function createMCPServerForRequest(
               isReadEnvelopeCall(name, args)
             ) {
               rawEnvelopeRun = envelopeCall(name, args);
+              const result = await rawEnvelopeRun;
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+              return;
+            }
+            if (
+              rpc?.jsonrpc === '2.0' &&
+              rpc.method === 'tools/call' &&
+              rpc.id !== undefined &&
+              name &&
+              isStateTool(name)
+            ) {
+              rawEnvelopeRun = stateCall(name, args);
               const result = await rawEnvelopeRun;
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));

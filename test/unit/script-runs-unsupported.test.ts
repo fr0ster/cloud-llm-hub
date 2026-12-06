@@ -4,28 +4,21 @@ jest.mock('@mcp-abap-adt/script-runs', (): object => ({
 }));
 
 import { mergeCloudLocalTools } from '../../srv/lib/cloud-local-tools';
-import { scriptRunToolDocs } from '../../srv/lib/script-run-tools';
-import {
-  hubScriptRunOwner,
-  killScriptRuns,
-  scriptRunScope,
-} from '../../srv/lib/script-runs';
+import { hubScriptRunOwner, killScriptRuns } from '../../srv/lib/script-runs';
+import { stateToolDocs } from '../../srv/lib/state-tools';
 
-test('no owner: the agent channels list no script tool', (): void => {
+test('no owner: the agent channels list no stateful tool', (): void => {
   expect(hubScriptRunOwner()).toBeUndefined();
-  expect(scriptRunToolDocs()).toEqual([]);
+  expect(stateToolDocs()).toEqual([]);
   expect(
     mergeCloudLocalTools([]).filter((tool) =>
-      ['RunScript', 'GetScriptRun', 'StopScript'].includes(tool.name),
+      ['RunScript', 'GetScriptRun', 'StopScript', 'WriteResource'].includes(
+        tool.name,
+      ),
     ),
   ).toEqual([]);
 });
 
 test('no owner: the shutdown has nothing to kill', (): void => {
   expect(() => killScriptRuns()).not.toThrow();
-});
-
-test('plain MCP scope follows the caller roles', (): void => {
-  expect(scriptRunScope(['readonly', 'search'])).toBe('reads');
-  expect(scriptRunScope(['readonly', 'high'])).toBe('all');
 });

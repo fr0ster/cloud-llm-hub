@@ -1,4 +1,4 @@
-import { DEFAULT_READ_BUFFER_MB } from '@mcp-abap-adt/lib/embeddable';
+import { LiveSessionKeys } from '@mcp-abap-adt/lib/embeddable';
 import {
   noConnectionContext,
   ReadOnlyHandlersGroup,
@@ -154,10 +154,10 @@ describe('lib 26 embedding', () => {
     expect(sessionReadBuffers.has(session.userId, session.key)).toBe(false);
   });
 
-  it('uses the library default, validates sizes and supports disablement', () => {
+  it('leaves the buffer unbounded by default, validates sizes and supports disablement', () => {
     expect(readOptions({})).toMatchObject({
       enabled: true,
-      maxMegabytes: DEFAULT_READ_BUFFER_MB,
+      maxMegabytes: undefined,
       openEnvelopes: undefined,
       keepRawParts: false,
     });
@@ -187,7 +187,7 @@ describe('lib 26 embedding', () => {
   it('creates distinct owners and never hands an envelope to another instance', async () => {
     const first = createEnvelopeOwner();
     const second = createEnvelopeOwner();
-    const key = { context: {} };
+    const key = new LiveSessionKeys().begin();
     const envelope = first.create(key);
     expect(first.list(key)).toEqual([envelope]);
     expect(second.list(key)).toEqual([]);

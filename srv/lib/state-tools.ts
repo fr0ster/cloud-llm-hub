@@ -1,0 +1,282 @@
+/**
+ * The library's stateful tools in the hub: script runs (RunScript,
+ * GetScriptRun, StopScript) and session resources (WriteResource,
+ * ReadResource, ListResources, DiscardResource), `@mcp-abap-adt/lib` 26.5.
+ *
+ * Every piece of state they keep belongs to a library long session. The hub
+ * gives each of its own long sessions one library session per SAP system and
+ * stable principal (`stateBindingKey`): a binding, the entries one
+ * `getHandlerEntries()` of a `HandlerExporter` answered. A binding is reached
+ * only through its hub session and ends with it, so no other session, user or
+ * SAP principal sees its runs or resources. Without a hub session there is no
+ * state: the call is refused, nothing sent.
+ *
+ * What a script may call is fixed at its run's start: the hub opens a policy
+ * scope around the RunScript dispatch, and the strategy's `admit` (read by
+ * the library at the run's start) closes over that scope's snapshot. An
+ * agent's script only reads, within the calling worker's tools; a plain MCP
+ * caller's script reaches what its direct calls pass.
+ */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
+import {
+  type IScriptTools,
+  LiveSessionKeys,
+  type ScriptToolCall,
+  type ScriptToolVerdict,
+  sessionStoresOf,
+} from '@mcp-abap-adt/lib/embeddable';
+import {
+  type HandlerContext,
+  HandlerExporter,
+  type HandlerExporterOptions,
+  type ToolArgs,
+  type ToolResultLike,
+} from '@mcp-abap-adt/lib/handlers';
+import { return_error } from '@mcp-abap-adt/lib/utils';
+import { z } from 'zod';
+import type { ToolDocInput } from '../agent-manager';
+import { freshConnectionOf } from '../connections/fresh-connections';
+import { loggerAdapter } from './logger';
+import type { LongSession } from './long-session';
+import {
+  requestSystemContextResolver,
+  requestSystemContextRules,
+} from './request-system-context';
+import { hubScriptRunOwner } from './script-runs';
+import { readOptions } from './session-read-buffers';
+import { SessionStateBindings } from './session-state-bindings';
+import { stateToolNames } from './state-tool-names';
+import { connectionSystemType, stateBindingKey } from './system-identity-cache';
+
+/** What a run's script may call, fixed where RunScript is called. */
+export interface ScriptPolicy {
+  /** The tools the caller's direct calls pass. */
+  readonly allowed: ReadonlySet<string>;
+  /** Only tools that change nothing (agent channels). */
+  readonly readsOnly: boolean;
+}
+
+const policyScope = new AsyncLocalStorage<ScriptPolicy>();
+
+/** Runs `work` with `policy` in force for any run it starts. */
+export function runWithScriptPolicy<T>(policy: ScriptPolicy, work: () => T): T {
+  return policyScope.run(policy, work);
+}
+
+function verdict(
+  policy: ScriptPolicy | undefined,
+  call: ScriptToolCall,
+): ScriptToolVerdict {
+  if (!policy) return { allowed: false, words: 'no caller policy is in force' };
+  // The session's own resources: a script passes data by URI like a step.
+  if (isStateTool(call.name)) return { allowed: true };
+  if (policy.readsOnly && !call.readOnly)
+    return { allowed: false, words: 'an agent script only reads' };
+  if (!policy.allowed.has(call.name))
+    return { allowed: false, words: 'the caller may not call this tool' };
+  return { allowed: true };
+}
+
+/**
+ * The strategy every binding shares. The library reads `admit` at each run's
+ * start, inside the RunScript call: the getter takes the policy in force
+ * there and the run keeps the closure over it.
+ */
+export const hubScriptTools: IScriptTools = {
+  get admit() {
+    const policy = policyScope.getStore();
+    return (call: ScriptToolCall) => verdict(policy, call);
+  },
+};
+
+let keys: LiveSessionKeys | undefined;
+
+/** The process's registry of library session keys, over the owner's stores. */
+function stateKeys(): LiveSessionKeys | undefined {
+  const owner = hubScriptRunOwner();
+  if (!owner) return undefined;
+  keys ??= new LiveSessionKeys({
+    stores: sessionStoresOf({ scriptRunOwner: owner }),
+  });
+  return keys;
+}
+
+export interface StateBinding {
+  entries: readonly HandlerEntryLike[];
+  close(): Promise<void>;
+}
+
+type HandlerEntryLike = ReturnType<
+  HandlerExporter['getHandlerEntries']
+>[number];
+
+export function isStateTool(name: string): boolean {
+  return stateToolNames().has(name);
+}
+
+function refused(text: string): ToolResultLike {
+  return { isError: true, content: [{ type: 'text', text }] };
+}
+
+export interface StateCall {
+  /** The hub long session the call belongs to; none: no state. */
+  session: LongSession | undefined;
+  /** The hub user the session belongs to. */
+  userId: string;
+  context: HandlerContext;
+  policy: ScriptPolicy;
+}
+
+/**
+ * The tools a binding's scripts reach, before the policy: the same on every
+ * channel, as one hub session's binding serves its agents and its plain MCP
+ * calls alike.
+ */
+function bindingExporterOptions(): HandlerExporterOptions {
+  return {
+    systemContextResolver: requestSystemContextResolver,
+    systemContextRules: requestSystemContextRules,
+    includeReadOnly: true,
+    includeHighLevel: true,
+    includeSystem: true,
+    includeData: true,
+    includeSearch: true,
+    partsPerEnvelope: readOptions().partsPerEnvelope,
+    requestsInFlight: readOptions().requestsInFlight,
+    logger: loggerAdapter,
+  };
+}
+
+/**
+ * One call of a stateful tool, on the binding of the call's hub session and
+ * SAP principal; the policy scope is open for the call, so a RunScript call
+ * fixes its run's policy.
+ */
+export async function callStateTool(
+  name: string,
+  args: ToolArgs,
+  call: StateCall,
+): Promise<ToolResultLike> {
+  if (!call.session)
+    return refused(
+      'long_session_required: open a session (x-clh-session) first; nothing was sent.',
+    );
+  const connection: IAbapConnection = call.context.connection;
+  const bindingKey = stateBindingKey(connection, call.userId);
+  if (!bindingKey)
+    return refused(
+      'state_unavailable: the SAP system or user of this call is not identified; nothing was sent.',
+    );
+  const owner = hubScriptRunOwner();
+  const registry = stateKeys();
+  if (!owner || !registry)
+    return refused('script_runs_unavailable: this hub cannot run scripts.');
+  const systemType = connectionSystemType(connection);
+  call.session.stateBindings ??= new SessionStateBindings();
+  const binding = call.session.stateBindings.get(bindingKey, () => {
+    const exporter = new HandlerExporter({
+      ...bindingExporterOptions(),
+      systemType,
+      scriptRuns: {
+        owner,
+        tools: hubScriptTools,
+        keys: registry,
+        freshConnection: async (from) => {
+          const fresh = freshConnectionOf(from);
+          if (!fresh) throw new Error('fresh_connection_unavailable');
+          return fresh();
+        },
+      },
+    });
+    const entries = exporter.getHandlerEntries();
+    return { entries, close: () => exporter.endSession(entries) };
+  });
+  const entry = binding.entries.find(
+    (candidate) => candidate.toolDefinition.name === name,
+  );
+  if (!entry) throw new Error(`Unknown MCP tool: ${name}`);
+  try {
+    const result = await runWithScriptPolicy(call.policy, () =>
+      entry.call(call.context, args),
+    );
+    return wireResult(result);
+  } catch (error) {
+    // A refusal (`ServerRefusal`: unknown URI, run limit, ...) is an answer
+    // to the caller, in the library's words; any other failure goes on to
+    // the channel's own handling (outages).
+    if (error instanceof Error && 'serverRefusal' in error)
+      return failureAnswer(error);
+    throw error;
+  }
+}
+
+/** A failed call as an answer, in the library's words (plain MCP answers it). */
+export function failureAnswer(error: unknown): ToolResultLike {
+  return wireResult(return_error(error));
+}
+
+/**
+ * The answer as an MCP client takes it: a `json` item as its text, as the
+ * library's own registration does (plain MCP answers this result as is).
+ */
+function wireResult(result: ToolResultLike): ToolResultLike {
+  const content = (result.content ?? []).map((item) => ({
+    type: 'text',
+    text:
+      item.type === 'json' && item.json !== undefined
+        ? JSON.stringify(item.json)
+        : (item.text ?? ''),
+  }));
+  return result.isError ? { isError: true, content } : { content };
+}
+
+/** The hub's texts: the library's are defaults (scripts are pipelines here). */
+const HUB_DESCRIPTIONS: Record<string, string> = {
+  RunScript:
+    "Build a deterministic pipeline: a JavaScript program calls the session's tools by name with mcp.call(name, args), processes their results and passes data from one tool to the next inside the program. Use it when several tool calls feed each other or a large amount of data must be reduced: only what the program returns enters the conversation, so intermediate results cost no context. Return only what the next step needs (for example a call or dependency graph with object, include and line references), never whole sources or full result lists. mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields; a failed call resolves with isError instead of throwing. A program saved with WriteResource (kind script) runs again by its URI with script_uri. A call or two whose results the next step needs in full gains nothing from a script. The run is asynchronous: this call returns a handle; read the state and the program's return value with GetScriptRun.",
+  GetScriptRun:
+    "Reads one of this session's script runs by its handle: its state and, once the run has ended, the program's return value or its error. Without a handle, lists this session's runs.",
+  WriteResource:
+    'Keeps text for this session under a URI, so a later step or a script reads it by URI instead of carrying it through the conversation: transfer for data passed between steps, script for a program to run again with RunScript script_uri, checkpoint for saved results. Every resource belongs to this session and ends with it.',
+  ReadResource:
+    'Reads a resource of this session by its URI. Read it only when the next step needs the text itself; pass the URI on otherwise.',
+  ListResources: "Lists this session's resources: URI, kind and size.",
+  DiscardResource: 'Discards a resource of this session by its URI.',
+};
+
+let docs: ToolDocInput[] | undefined;
+
+function jsonSchema(inputSchema: z.ZodObject) {
+  // SAP AI Core Orchestration expects the parameter schema without these keys.
+  const { $schema, additionalProperties, ...schema } = z.toJSONSchema(
+    inputSchema,
+    { io: 'input' },
+  );
+  return schema;
+}
+
+/** The stateful tools as the hub lists them: none where scripts cannot run. */
+export function stateToolDocs(): ToolDocInput[] {
+  const registry = stateKeys();
+  const owner = hubScriptRunOwner();
+  if (!owner || !registry) return [];
+  if (!docs) {
+    const exporter = new HandlerExporter({
+      systemType: 'onprem',
+      scriptRuns: { owner, tools: hubScriptTools, keys: registry },
+    });
+    const entries = exporter.getHandlerEntries();
+    docs = entries
+      .filter((entry) => isStateTool(entry.toolDefinition.name))
+      .map(({ toolDefinition }) => ({
+        name: toolDefinition.name,
+        description:
+          HUB_DESCRIPTIONS[toolDefinition.name] ?? toolDefinition.description,
+        inputSchema: jsonSchema(toolDefinition.inputSchema),
+        annotations: { readOnlyHint: true },
+      }));
+    void exporter.endSession(entries);
+  }
+  return docs;
+}
