@@ -286,11 +286,23 @@ const ragWriteConfirmations: Readonly<Record<string, z.ZodType>> = {
   }),
 };
 
+/**
+ * Reads whose answer describes another thing's state: a script run's `error`
+ * or `failed` state is what the read found, not a failure of the read.
+ */
+const stateReads = new Set(['GetScriptRun']);
+
 export function journalOutcome(entry: JournalEntry): JournalOutcome {
   if (!entry.answered) return 'unconfirmed';
   const data = journalPayload(entry.result.content);
+  if (!entry.write && stateReads.has(entry.call.name))
+    return entry.result.isError ? 'failed' : 'succeeded';
   const result = resultFields.safeParse(data).data;
-  if (entry.system === 'sap' && completedOperation.safeParse(data).success)
+  if (
+    entry.write &&
+    entry.system === 'sap' &&
+    completedOperation.safeParse(data).success
+  )
     return 'succeeded';
   if (entry.system === 'user-mcp')
     return entry.result.isError || result?.isError ? 'failed' : 'unconfirmed';
@@ -305,6 +317,8 @@ export function journalOutcome(entry: JournalEntry): JournalOutcome {
     (typeof status === 'number' && status >= 400)
   )
     return 'failed';
+  if (!entry.write && (entry.system === 'sap' || entry.system === 'rag'))
+    return 'succeeded';
   if (entry.system === 'sap') return sapOutcome(entry.call.name, data);
   if (
     entry.system === 'rag' &&
@@ -404,7 +418,11 @@ function generatedTransportNumber(
 
 function sapTargets(entry: JournalEntry, data: Json | undefined): SapTarget[] {
   const { name: tool, arguments: args } = entry.call;
-  if (tool === 'UpdateSourcePart') {
+  if (
+    tool === 'UpdateSourcePart' ||
+    tool === 'GetSourcePart' ||
+    tool === 'GetObjectOutline'
+  ) {
     const type = sourcePartTargetTypes.get(
       name.safeParse(args.object_type).data ?? '',
     );
@@ -428,7 +446,7 @@ function sapTargets(entry: JournalEntry, data: Json | undefined): SapTarget[] {
       []
     );
   }
-  const type = toolObjects[tool];
+  const type = tool === 'GetTableContents' ? 'table' : toolObjects[tool];
   if (!type) return [];
   if (tool === 'CreateTransportTask' || tool === 'CreateTransport') {
     const generated = generatedTransportNumber(tool, data);
@@ -454,12 +472,17 @@ const ragResult = z.object({
   recordIds: z.array(name).optional(),
   id: name.optional(),
 });
+const ragHits = z.object({
+  hits: z.array(z.object({ collection: z.string(), id: name })),
+  searched: z.array(z.string()).optional(),
+});
 const ragArguments = z.object({
   record: name.optional(),
   id: name.optional(),
   name: name.optional(),
   scope: collectionAddress.shape.scope.optional(),
   collection: z.union([collectionAddress, name]).optional(),
+  collections: z.array(z.union([collectionAddress, name])).optional(),
   to: collectionAddress.optional(),
   records: z.array(name).optional(),
 });
@@ -484,6 +507,25 @@ function ragTargets(entry: JournalEntry, data: Json | undefined): RagTarget[] {
   const { name: tool, arguments: args } = entry.call;
   const result = ragResult.safeParse(data).data;
   const input = ragArguments.safeParse(args).data;
+  // A search names what it found: each hit's collection and record; without
+  // hits, the collections it searched.
+  const search = ragHits.safeParse(data).data;
+  if (search) {
+    // A hit's collection is a `scope/name` label for an agent role; without
+    // a role it is the physical id, whose unsuffixed form is a global one.
+    const at = (label: string): CollectionAddress | undefined =>
+      address(label) ??
+      collectionAddress.safeParse({ scope: 'global', collection: label }).data;
+    if (search.hits.length)
+      return search.hits.flatMap((hit) => {
+        const where = at(hit.collection);
+        return where ? [{ ...where, record: hit.id }] : [];
+      });
+    return (search.searched ?? []).flatMap((label) => {
+      const where = at(label);
+      return where ? [where] : [];
+    });
+  }
   const returned =
     tool === 'collection_set_enabled' ? result?.id : result?.collection;
   const requested =
@@ -526,17 +568,49 @@ function ragTargets(entry: JournalEntry, data: Json | undefined): RagTarget[] {
 
 export function journalTargets(entry: JournalEntry): JournalTarget[] {
   const data = journalPayload(entry.result.content);
-  if (entry.system === 'sap') return sapTargets(entry, data);
+  if (entry.system === 'sap') {
+    const targets = sapTargets(entry, data);
+    // Reads without a named SAP object can still cite the tool's observations.
+    return targets.length || entry.write
+      ? targets
+      : [{ type: 'tool', name: entry.call.name }];
+  }
   if (entry.system === 'rag') return ragTargets(entry, data);
   return [];
 }
 
+export interface ReadActionReference {
+  callId: string;
+  system: 'sap' | 'rag';
+  tool: string;
+  targets: JournalTarget[];
+}
+
+export function readActionReference(
+  entry: JournalEntry,
+): ReadActionReference | undefined {
+  if (entry.write || (entry.system !== 'sap' && entry.system !== 'rag'))
+    return undefined;
+  return {
+    callId: entry.call.id,
+    system: entry.system,
+    tool: entry.call.name,
+    targets: journalTargets(entry),
+  };
+}
+
 export function writeActions(
   journal: Iterable<JournalEntry>,
+  includeReads = true,
 ): string | undefined {
   const lines: string[] = [];
   for (const entry of journal) {
-    if (!entry.write || !entry.system) continue;
+    if (!entry.system) continue;
+    if (!entry.write) {
+      const reference = includeReads && readActionReference(entry);
+      if (reference) lines.push(JSON.stringify(reference));
+      continue;
+    }
     const outcome = journalOutcome(entry);
     lines.push(
       JSON.stringify({
@@ -550,7 +624,7 @@ export function writeActions(
     );
   }
   return lines.length
-    ? `[actions] Tool writes
+    ? `[actions] Tool writes${includeReads ? ' and reads' : ''}
 ${lines.join('\n')}`
     : undefined;
 }

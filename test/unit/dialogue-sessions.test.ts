@@ -896,7 +896,7 @@ test('delegated worker has system, session, owner, an empty history scope, admis
   expect(lease.connection).toBe(connection);
   await lease.release(true);
 });
-test('dialogue gives the coordinator failed write facts and leaves both answers unchanged', async () => {
+test('dialogue gives the coordinator failed write facts and compact read citations without changing answers', async () => {
   const answer = 'I created domain ZREQ.';
   mockBackgroundAnswer = answer;
   mockRun.mockImplementation(async (input) => {
@@ -914,6 +914,17 @@ test('dialogue gives the coordinator failed write facts and leaves both answers 
         write: true,
         answered: true,
       },
+      {
+        call: {
+          id: 'domain-read',
+          name: 'GetDomain',
+          arguments: { domain_name: 'ZREQ' },
+        },
+        result: { content: { description: 'Existing domain description' } },
+        system: 'sap',
+        write: false,
+        answered: true,
+      },
     ]);
     return { output: answer };
   });
@@ -924,6 +935,12 @@ test('dialogue gives the coordinator failed write facts and leaves both answers 
   );
   expect(mockActionMessages.join('\n')).toContain(
     '{"callId":"failed-write","system":"sap","operation":"CreateDomain","targets":[{"type":"domain","name":"ZREQ"}],"outcome":"failed"}',
+  );
+  expect(mockActionMessages.join('\n')).toContain(
+    '{"callId":"domain-read","system":"sap","tool":"GetDomain","targets":[{"type":"domain","name":"ZREQ"}]}',
+  );
+  expect(mockActionMessages.join('\n')).not.toContain(
+    'Existing domain description',
   );
   expect(h.session.snapshot().tasks[0].output).toBe(answer);
   await until(() =>
@@ -936,9 +953,10 @@ test('dialogue gives the coordinator failed write facts and leaves both answers 
       .join(' '),
   ).not.toContain('UNVERIFIED_WRITE');
   const saved = await getDialogueStoreBackend().load('alice', 'key');
-  expect([...h.toolJournal().keys()]).toEqual(['failed-write']);
+  expect([...h.toolJournal().keys()]).toEqual(['failed-write', 'domain-read']);
   expect(saved?.toolJournal?.entries.map(({ call }) => call.id)).toEqual([
     'failed-write',
+    'domain-read',
   ]);
 });
 

@@ -13,11 +13,13 @@ const readEnvelopeCompanions = new Set([
 ]);
 
 const sourcePartCompanions = new Set(['GetSourcePart', 'GetObjectOutline']);
+const scriptRunCompanions = new Set(['GetScriptRun', 'StopScript']);
 
 function companionNames(names: Set<string>, needsEnvelope: boolean) {
   return new Set([
     ...(needsEnvelope ? readEnvelopeCompanions : []),
     ...(names.has('UpdateSourcePart') ? sourcePartCompanions : []),
+    ...(names.has('RunScript') ? scriptRunCompanions : []),
   ]);
 }
 

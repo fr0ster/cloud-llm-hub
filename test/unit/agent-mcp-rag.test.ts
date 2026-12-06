@@ -229,6 +229,7 @@ const responseSchema = z.object({
     )
     .default([]),
   records: z.array(z.object({ id: z.string() })).default([]),
+  searched: z.array(z.string()).optional(),
   unavailable: z
     .array(z.object({ collection: z.string(), error: z.string() }))
     .optional(),
@@ -686,6 +687,15 @@ test('session toggle affects the next search only in that session and is persist
     enabled: false,
     defaultEnabled: true,
   });
+});
+test('an empty search lists only the collections it actually searched', async () => {
+  await call('collection_set_enabled');
+  const found = await body(
+    call('rag_search', { query: 'nothing-like-this', collections: ['notes'] }),
+  );
+  expect(found.searched ?? []).not.toContain(cid);
+  const none = await body(call('rag_search', { collections: ['notes'] }));
+  expect(none).toMatchObject({ hits: [], searched: [] });
 });
 test('read pages use character offsets and stop at the end', async () => {
   expect(await body(call('rag_read', { offset: 7, limit: 5 }))).toMatchObject({

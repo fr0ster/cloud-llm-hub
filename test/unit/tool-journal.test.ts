@@ -73,6 +73,28 @@ test('records the requested source-part target even when the write is refused', 
   expect(journalOutcome(entry)).toBe('failed');
 });
 
+test('identifies read targets for source parts and tools without a named SAP object', () => {
+  const sourcePart = sapWrite('GetSourcePart', 'source text');
+  sourcePart.write = false;
+  sourcePart.call.arguments = {
+    object_type: 'CLAS/OC',
+    object_name: 'ZCL_TEST',
+  };
+  expect(journalTargets(sourcePart)).toEqual([
+    { type: 'class', name: 'ZCL_TEST' },
+  ]);
+  const query = sapWrite('GetSqlQuery', {
+    rows: [{ value: 'private result' }],
+  });
+  query.write = false;
+  query.call.arguments = { sql: 'SELECT value FROM ZTABLE' };
+  expect(journalTargets(query)).toEqual([
+    { type: 'tool', name: 'GetSqlQuery' },
+  ]);
+  expect(writeActions([query])).not.toContain('SELECT');
+  expect(writeActions([query])).not.toContain('private result');
+});
+
 test.each([
   { object_type: 'invalid', object_name: 'ZOBJECT' },
   { object_type: 'CLAS/OC', object_name: '' },
@@ -143,12 +165,19 @@ test('keeps a completed operation succeeded and records its secondary cleanup er
   expect(writeActions([entry])).toContain(JSON.stringify(cleanup));
 });
 
-test('lists SAP and RAG writes with typed targets, call ids and outcomes', async () => {
+test('lists writes with outcomes and compact read citations for the current journal', async () => {
   const inner: IMcpClient = {
     async listTools() {
       return { ok: true, value: [] };
     },
     async callTool(name) {
+      if (name === 'GetDomain')
+        return {
+          ok: true,
+          value: {
+            content: { domain_name: 'ZFAIL', description: 'Read result' },
+          },
+        };
       if (name === 'DeleteDomain')
         return {
           ok: false,
@@ -253,6 +282,12 @@ test('lists SAP and RAG writes with typed targets, call ids and outcomes', async
       outcome: 'unconfirmed',
     },
     {
+      callId: journal[4].call.id,
+      system: 'sap',
+      tool: 'GetDomain',
+      targets: [{ type: 'domain', name: 'ZFAIL' }],
+    },
+    {
       callId: journal[5].call.id,
       system: 'rag',
       operation: 'record_update',
@@ -260,5 +295,84 @@ test('lists SAP and RAG writes with typed targets, call ids and outcomes', async
       outcome: 'failed',
     },
   ]);
+  expect(actions).not.toContain('Read result');
+  expect(journalOutcome(journal[4])).toBe('succeeded');
   expect(writeActions(rec.getToolJournal('other-turn'))).toBeUndefined();
+});
+
+function read(
+  system: 'sap' | 'rag',
+  name: string,
+  args: Record<string, unknown>,
+  content: JournalEntry['result']['content'],
+  isError = false,
+): JournalEntry {
+  return {
+    call: { id: 'read', name, arguments: args },
+    result: { content, isError },
+    answered: true,
+    write: false,
+    system,
+  };
+}
+
+test('a search cites each hit by collection and record', () => {
+  const entry = read(
+    'rag',
+    'rag_search',
+    { query: 'x', collections: ['session/notes'] },
+    {
+      hits: [
+        { collection: 'session/notes', id: 'r1', text: 'a', score: 0.9 },
+        { collection: 'user/specs', id: 'r2', text: 'b', score: 0.5 },
+      ],
+    },
+  );
+  expect(journalTargets(entry)).toEqual([
+    { scope: 'session', collection: 'notes', record: 'r1' },
+    { scope: 'user', collection: 'specs', record: 'r2' },
+  ]);
+});
+
+test('a search without hits cites the collections it searched', () => {
+  const entry = read(
+    'rag',
+    'rag_search',
+    { query: 'x' },
+    { hits: [], searched: ['session/notes', 'user/specs'] },
+  );
+  expect(journalTargets(entry)).toEqual([
+    { scope: 'session', collection: 'notes' },
+    { scope: 'user', collection: 'specs' },
+  ]);
+});
+
+test('a search without a role cites a global hit by its physical id', () => {
+  const entry = read(
+    'rag',
+    'rag_search',
+    { query: 'x' },
+    { hits: [{ collection: 'shared', id: 'r1', text: 'a', score: 0.9 }] },
+  );
+  expect(journalTargets(entry)).toEqual([
+    { scope: 'global', collection: 'shared', record: 'r1' },
+  ]);
+});
+
+test("a script run's failure is what GetScriptRun read, not a failed read", () => {
+  const failedRun = read(
+    'sap',
+    'GetScriptRun',
+    { handle: 'clh-1' },
+    { state: 'failed', error: { message: 'script exception' } },
+  );
+  expect(journalOutcome(failedRun)).toBe('succeeded');
+  const refused = read(
+    'sap',
+    'GetScriptRun',
+    { handle: 'clh-1' },
+    { error: 'unknown handle' },
+    true,
+  );
+  expect(journalOutcome(refused)).toBe('failed');
 });

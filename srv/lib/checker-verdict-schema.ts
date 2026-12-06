@@ -7,17 +7,19 @@ const citationSchema = z.strictObject({
   recordId: text.optional(),
   quote: text.optional(),
 });
-const claim = { claim: text, evidence: citationSchema };
+const batchFields = { batch: text.optional(), item: text.optional() };
+const claim = { claim: text, evidence: citationSchema, ...batchFields };
+const journalClaim = { ...claim, kind: z.enum(['read', 'write']).optional() };
 export const checkerClaimsSchema = z
   .array(
     z.discriminatedUnion('system', [
       z.strictObject({
-        ...claim,
+        ...journalClaim,
         system: z.literal('sap'),
         target: z.strictObject({ type: text, name: text }),
       }),
       z.strictObject({
-        ...claim,
+        ...journalClaim,
         system: z.literal('rag'),
         target: collectionAddress.extend({ record: text.optional() }),
       }),
@@ -39,6 +41,7 @@ export const verdictToolSchema = z.strictObject({
     .array(
       z.strictObject({
         claim: text,
+        ...batchFields,
         status: z.enum(['confirmed', 'refuted', 'unsupported']),
         evidence: citationSchema,
         reason: text,
