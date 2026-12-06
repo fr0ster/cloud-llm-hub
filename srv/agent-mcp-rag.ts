@@ -1207,6 +1207,8 @@ async function runRagTool(
       trust?: number;
     }[] = [];
     const unavailable: { collection: string; error: string }[] = [];
+    /** The collections a query actually ran on: skipped ones are not. */
+    const searched: string[] = [];
     for (const id of ids) {
       try {
         if (role === 'coordinator' && id === '@skills') {
@@ -1223,6 +1225,7 @@ async function runRagTool(
             args.k ?? 8,
           );
           if (!result.ok) throw result.error;
+          searched.push(id);
           for (const hit of result.value) {
             const doc = documents.find((doc) => doc.id === hit.metadata.id);
             if (!doc) continue;
@@ -1259,6 +1262,7 @@ async function runRagTool(
           args.k ?? 8,
         );
         if (!result.ok) throw result.error;
+        searched.push(id);
         const collectionHits: typeof hits = [];
         for (const hit of result.value) {
           if (!hit.metadata.id) continue;
@@ -1302,7 +1306,7 @@ async function runRagTool(
       // they hold nothing can cite this call.
       ...(hits.length
         ? {}
-        : { searched: await Promise.all(ids.map((id) => label(id))) }),
+        : { searched: await Promise.all(searched.map((id) => label(id))) }),
       ...(unavailable.length ? { unavailable } : {}),
     });
   }
