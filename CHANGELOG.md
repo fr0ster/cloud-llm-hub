@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file. The format 
 - A batch check no longer fails as an unusable verdict when its claims carry batch and item: both are accepted fields of a cited claim and come back on each finding.
 - A tool whose description changed no longer keeps its old cached intent text in tool retrieval; the cached intent applies only to the description it was built from.
 - Expose compact SAP and RAG read citations to coordinators and verify read claims against journaled results without allowing reads to prove writes.
+- A RAG search can be cited: each hit names its collection and record (a global hit too, on calls without a role), and a search that found nothing lists the collections it searched (`searched`). A GetScriptRun answer that reports a failed run is a successful read of that state.
 
 ## [12.4.0] - 2026-12-04
 

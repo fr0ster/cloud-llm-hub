@@ -338,11 +338,24 @@ test('a search without hits cites the collections it searched', () => {
   const entry = read(
     'rag',
     'rag_search',
-    { query: 'x', collections: ['session/notes'] },
-    { hits: [] },
+    { query: 'x' },
+    { hits: [], searched: ['session/notes', 'user/specs'] },
   );
   expect(journalTargets(entry)).toEqual([
     { scope: 'session', collection: 'notes' },
+    { scope: 'user', collection: 'specs' },
+  ]);
+});
+
+test('a search without a role cites a global hit by its physical id', () => {
+  const entry = read(
+    'rag',
+    'rag_search',
+    { query: 'x' },
+    { hits: [{ collection: 'shared', id: 'r1', text: 'a', score: 0.9 }] },
+  );
+  expect(journalTargets(entry)).toEqual([
+    { scope: 'global', collection: 'shared', record: 'r1' },
   ]);
 });
 

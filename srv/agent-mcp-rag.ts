@@ -1298,6 +1298,11 @@ async function runRagTool(
     }
     return respond({
       hits: hits.sort((a, b) => b.score - a.score).slice(0, args.k ?? 8),
+      // Nothing found: which collections were searched, so a claim that
+      // they hold nothing can cite this call.
+      ...(hits.length
+        ? {}
+        : { searched: await Promise.all(ids.map((id) => label(id))) }),
       ...(unavailable.length ? { unavailable } : {}),
     });
   }

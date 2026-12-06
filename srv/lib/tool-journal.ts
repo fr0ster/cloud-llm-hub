@@ -474,6 +474,7 @@ const ragResult = z.object({
 });
 const ragHits = z.object({
   hits: z.array(z.object({ collection: z.string(), id: name })),
+  searched: z.array(z.string()).optional(),
 });
 const ragArguments = z.object({
   record: name.optional(),
@@ -508,17 +509,21 @@ function ragTargets(entry: JournalEntry, data: Json | undefined): RagTarget[] {
   const input = ragArguments.safeParse(args).data;
   // A search names what it found: each hit's collection and record; without
   // hits, the collections it searched.
-  const hits = ragHits.safeParse(data).data?.hits;
-  if (hits) {
-    const found = hits.flatMap((hit) => {
-      const at = address(hit.collection);
-      return at ? [{ ...at, record: hit.id }] : [];
-    });
-    if (found.length) return found;
-    return (input?.collections ?? []).flatMap((collection) => {
-      const at =
-        typeof collection === 'string' ? address(collection) : collection;
-      return at ? [at] : [];
+  const search = ragHits.safeParse(data).data;
+  if (search) {
+    // A hit's collection is a `scope/name` label for an agent role; without
+    // a role it is the physical id, whose unsuffixed form is a global one.
+    const at = (label: string): CollectionAddress | undefined =>
+      address(label) ??
+      collectionAddress.safeParse({ scope: 'global', collection: label }).data;
+    if (search.hits.length)
+      return search.hits.flatMap((hit) => {
+        const where = at(hit.collection);
+        return where ? [{ ...where, record: hit.id }] : [];
+      });
+    return (search.searched ?? []).flatMap((label) => {
+      const where = at(label);
+      return where ? [where] : [];
     });
   }
   const returned =
