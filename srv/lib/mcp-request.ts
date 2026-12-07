@@ -1,7 +1,7 @@
 /**
  * Classification of an inbound MCP (JSON-RPC) message.
  */
-import { allowedToolNames } from './access-restrictions';
+import { isToolDenied } from './access-restrictions';
 
 /**
  * Methods the MCP server answers on its own, without ever reaching SAP.
@@ -42,7 +42,7 @@ function messageNeedsSap(message: unknown): boolean {
       typeof params === 'object' &&
       'name' in params &&
       typeof params.name === 'string' &&
-      !allowedToolNames().has(params.name)
+      isToolDenied(params.name)
     )
       return false;
   }

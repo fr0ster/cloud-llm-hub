@@ -38,7 +38,7 @@ import { z } from 'zod';
 import type { ToolDocInput } from '../agent-manager';
 import { freshConnectionOf } from '../connections/fresh-connections';
 import {
-  allowedToolNames,
+  isToolDenied,
   restrictionExporterOptions,
 } from './access-restrictions';
 import { loggerAdapter } from './logger';
@@ -165,7 +165,7 @@ export async function callStateTool(
   args: ToolArgs,
   call: StateCall,
 ): Promise<ToolResultLike> {
-  if (!allowedToolNames().has(name))
+  if (isToolDenied(name))
     return refused(
       `Tool "${name}" was not executed: access restrictions do not allow it.`,
     );

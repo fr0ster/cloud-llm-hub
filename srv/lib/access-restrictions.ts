@@ -146,8 +146,13 @@ export function deniedToolCount(): number {
   return accessPolicy().denied.size;
 }
 
+/** Only a name the restrictions removed is denied; a name outside the catalog is not theirs. */
+export function isToolDenied(name: string): boolean {
+  return accessPolicy().denied.has(name);
+}
+
 export function assertAccessAllowed(name: string): void {
-  if (!allowedToolNames().has(name))
+  if (isToolDenied(name))
     throw new Error(
       `Tool "${name}" was not executed: access restrictions do not allow it.`,
     );

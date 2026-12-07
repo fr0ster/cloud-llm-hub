@@ -55,6 +55,7 @@ import {
   accessPolicy,
   allowedToolNames,
   buildAccessPolicy,
+  isToolDenied,
   loadAccessRestrictions,
   resetAccessPolicyForTest,
 } from '../../srv/lib/access-restrictions';
@@ -416,6 +417,14 @@ test('denied hits cannot crowd out readers or writers before step selection or r
   ).toBe(true);
   expect(readers).toHaveLength(6);
   expect(writers).toHaveLength(3);
+});
+
+test('a restriction denies only catalog names it removed', () => {
+  setRestrictions({ MCP_DENY_ACTIONS: 'Delete*' });
+  expect(isToolDenied('DeleteClass')).toBe(true);
+  expect(isToolDenied('GetClass')).toBe(false);
+  // External MCP tools and other names outside the SAP catalog are not theirs.
+  expect(isToolDenied('docs_search')).toBe(false);
 });
 
 const createArgs = {

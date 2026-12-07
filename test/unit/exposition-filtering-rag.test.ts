@@ -24,7 +24,6 @@ describe('ExpositionFilteringRag exposition filter', () => {
   const rows: Row[] = [
     { score: 0.9, metadata: { id: 'tool:CreateDomain', exposition: 'high' } },
     { score: 0.8, metadata: { id: 'tool:GetPackageContents' } }, // untagged tool
-    { score: 0.79, metadata: { id: 'tool:NotInCatalog', exposition: 'high' } },
     { score: 0.75, metadata: { id: 'skill:creating-domain' } }, // write skill → high
     { score: 0.7, metadata: { id: 'skill:some-consumer-skill' } }, // untagged skill
   ];
@@ -73,7 +72,6 @@ describe('ExpositionFilteringRag exposition filter', () => {
     if (!res.ok) throw new Error('query failed');
     const ids = res.value.map((r) => r.metadata.id);
     expect(ids).not.toContain('tool:GetPackageContents');
-    expect(ids).not.toContain('tool:NotInCatalog');
     expect(ids).toContain('tool:CreateDomain');
   });
 
