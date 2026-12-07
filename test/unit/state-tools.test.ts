@@ -8,6 +8,7 @@ jest.mock('../../srv/lib/request-system-context', (): object => ({
 
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
 import type { ToolResultLike } from '@mcp-abap-adt/lib/handlers';
+import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
 import { registerFreshConnection } from '../../srv/connections/fresh-connections';
 import { loggerAdapter } from '../../srv/lib/logger';
 import {
@@ -16,6 +17,7 @@ import {
 } from '../../srv/lib/long-session';
 import { killScriptRuns } from '../../srv/lib/script-runs';
 import {
+  bindingExporterOptions,
   callStateTool,
   failureAnswer,
   hubScriptTools,
@@ -116,6 +118,17 @@ test('the hub lists the seven stateful tools with its own texts', (): void => {
   const runScript = docs.find((doc) => doc.name === 'RunScript');
   expect(runScript?.description).toContain('deterministic pipeline');
   expect(runScript?.description).toContain('script_uri');
+  expect(runScript?.description).toContain('args');
+});
+
+test('a binding’s scripts reach the abapGit tools', (): void => {
+  const names = new HandlerExporter({
+    ...bindingExporterOptions(),
+    systemType: 'onprem',
+  }).getToolNames();
+  expect(names).toEqual(
+    expect.arrayContaining(['ListAbapGitRepos', 'PullAbapGitRepo']),
+  );
 });
 
 test('no hub session, no state: refused, nothing sent', async (): Promise<void> => {
