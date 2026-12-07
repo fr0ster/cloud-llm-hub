@@ -70,6 +70,7 @@ parameters:
   # LLM_AGENT_SESSION_STORE: ""
   # LLM_AGENT_PLAIN_API: ""
   # LLM_AGENT_PLAIN_MCP: ""
+  # LLM_AGENT_DIRECT_SAP_CONNECTION: ""
 
   # Approuter route host: <subaccount subdomain>-cloud-llm-hub (the approuter
   # takes the xsuaa tenant from it; tools/deploy.sh checks)

@@ -37,6 +37,14 @@ jest.mock(
 import type { Request } from 'express';
 import { createMCPServerForRequest } from '../../srv/mcp-manager';
 
+// These requests name the SAP system by x-sap-url: the operator allows it.
+beforeAll(() => {
+  process.env.LLM_AGENT_DIRECT_SAP_CONNECTION = 'true';
+});
+afterAll(() => {
+  delete process.env.LLM_AGENT_DIRECT_SAP_CONNECTION;
+});
+
 const direct = {
   'x-sap-url': 'https://sap.example.invalid',
   'x-sap-auth-type': 'basic',

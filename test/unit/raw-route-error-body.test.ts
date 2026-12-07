@@ -35,6 +35,14 @@ import type { Request, Response } from 'express';
 import { clearSessionConfig } from '../../srv/lib/session-config';
 import { handleStreamHTTP } from '../../srv/server';
 
+// These requests name the SAP system by x-sap-url: the operator allows it.
+beforeAll(() => {
+  process.env.LLM_AGENT_DIRECT_SAP_CONNECTION = 'true';
+});
+afterAll(() => {
+  delete process.env.LLM_AGENT_DIRECT_SAP_CONNECTION;
+});
+
 let server: Server;
 let base: string;
 

@@ -9,7 +9,10 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
-import type { InstanceEnvelopes } from '@mcp-abap-adt/lib/embeddable';
+import type {
+  EmbeddableMcpServer,
+  InstanceEnvelopes,
+} from '@mcp-abap-adt/lib/embeddable';
 import type { HandlerEntry } from '@mcp-abap-adt/lib/handlers';
 import cds from '@sap/cds';
 import type { AgentReadServer } from './agent-read-server';
@@ -36,6 +39,20 @@ export interface CredentialBinding {
   userDependent?: boolean;
 }
 
+/**
+ * The plain MCP channel's library instance of a session: built on the
+ * session's held connection and kept while the session holds that
+ * connection, so the library's state (locks, batch, read envelopes) lives
+ * as long as the session (mcp-manager.ts).
+ */
+export interface SessionMcpInstance {
+  /** The session connection the instance runs on. */
+  connection: IAbapConnection;
+  server: EmbeddableMcpServer;
+  /** Releases the instance's state; the connection stays the session's. */
+  close(): Promise<void>;
+}
+
 export interface RawEnvelopeInstance {
   server: AgentReadServer;
   envelopes: InstanceEnvelopes;
@@ -56,8 +73,15 @@ export interface LongSession {
   /** True when rebuilt from the store after a restart. */
   revived: boolean;
   connection?: IAbapConnection;
+  /**
+   * Where `connection` goes: `destination:<name>`, or `direct:<system>` for a
+   * system the requests name by their own headers (session-connection.ts).
+   */
+  target?: string;
   dumpScope?: DumpScope;
   binding?: CredentialBinding;
+  /** The plain MCP channel's library instance on `connection`. */
+  mcpInstance?: SessionMcpInstance;
   /** Stateful raw-envelope instances, isolated by the authenticated SAP identity. */
   rawEnvelopeInstances?: Map<string, RawEnvelopeInstance>;
   /** Library sessions for script runs and resources, by stable SAP identity. */
@@ -314,6 +338,9 @@ export class LongSessionRegistry {
     try {
       entry.session.userMcp?.close();
       await entry.tail;
+      const mcpInstance = entry.session.mcpInstance;
+      entry.session.mcpInstance = undefined;
+      await mcpInstance?.close().catch(() => undefined);
       await Promise.allSettled(
         [...(entry.session.rawEnvelopeInstances?.values() ?? [])].map(
           (instance) => instance.close(),

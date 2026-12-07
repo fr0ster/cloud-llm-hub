@@ -11,19 +11,21 @@ import './env-setup';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AbapConnection, SapConfig } from '@mcp-abap-adt/connection';
 import { validateAuthHeaders } from '@mcp-abap-adt/header-validator';
+import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
 import {
   HEADER_AUTHORIZATION,
   HEADER_SAP_CLIENT,
   HEADER_SAP_DESTINATION,
   HEADER_SAP_LOGIN,
   HEADER_SAP_PASSWORD,
+  HEADER_SAP_URL,
 } from '@mcp-abap-adt/interfaces-network';
 import { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
 import type { ToolArgs, ToolResultLike } from '@mcp-abap-adt/lib/handlers';
 import { requestContextFromHeaders } from '@mcp-abap-adt/lib/request-context';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import cds from '@sap/cds';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import {
   extractConnectivityContext,
   shouldUseConnectivity,
@@ -40,15 +42,24 @@ import { logErrorSafely } from './lib/errorUtils';
 import { describeCaller, resolveExposition } from './lib/exposition';
 import { maskLoginForLog } from './lib/log-mask';
 import { loggerAdapter } from './lib/logger';
-import { longSessionsIfReady } from './lib/long-session';
+import {
+  type CredentialBinding,
+  type LongSession,
+  longSessionsIfReady,
+} from './lib/long-session';
 import { policyHandlerRegistry } from './lib/raw-handler-registry';
-import { safeStop } from './lib/request-connection';
+import { type EstablishResult, safeStop } from './lib/request-connection';
 import {
   requestSystemContextResolver,
   requestSystemContextRules,
   resolveRequestSystem,
   runWithRequestSystem,
 } from './lib/request-system-context';
+import { directSapAllowed } from './lib/session-config';
+import {
+  acquireDirectSessionConnection,
+  acquireSessionConnection,
+} from './lib/session-connection';
 import {
   createEnvelopeOwner,
   readOptions,
@@ -190,7 +201,17 @@ export async function extractSapContext(req: Request): Promise<SapContext> {
   }
 
   // Priority 2: Direct connection (Basic/JWT) - use validateAuthHeaders
-  // This centralizes header validation logic from mcp-abap-adt.
+  // This centralizes header validation logic from mcp-abap-adt. Off unless
+  // the operator allows it: by default the hub reaches SAP only through
+  // destinations.
+  if (req.headers[HEADER_SAP_URL] && !directSapAllowed()) {
+    const error = new Error(
+      'Direct SAP connections (x-sap-url) are disabled on this hub: name a destination in x-sap-destination, or ask the operator to set LLM_AGENT_DIRECT_SAP_CONNECTION=true.',
+    ) as Error & { statusCode?: number; code?: string };
+    error.statusCode = 403;
+    error.code = 'DIRECT_SAP_CONNECTION_DISABLED';
+    throw error;
+  }
   // The kind is x-sap-system-type, else onprem — never guessed from x-sap-url
   // or the auth type. Refused first: a bad value costs nothing else.
   const systemType = resolveSystemType(req.headers);
@@ -293,6 +314,430 @@ export interface McpServerResult {
   cleanup: () => Promise<void>;
 }
 
+/** The JSON-RPC message fields the raw channel reads before dispatch. */
+type RpcBody = {
+  method?: string;
+  id?: string | number;
+  jsonrpc?: string;
+  params?: { name?: string; arguments?: ToolArgs };
+};
+
+/** The caller's exposition; a caller without an MCP role is refused. */
+function callerExposition(): {
+  caller: ReturnType<typeof describeCaller>;
+  exposition: ReturnType<typeof describeCaller>['exposition'];
+} {
+  // `describeCaller` reports WHO as well as WHAT, because the two are
+  // routinely confused: a technical token runs as `system` with the client's
+  // own scopes, so a human holding every role collection can still arrive
+  // here as reader-only.
+  const caller = describeCaller(cds.context?.user);
+  const exposition = caller.exposition;
+  if (exposition.length === 0) {
+    throw new Error(
+      caller.technical
+        ? `Access denied: authenticated as technical client "${caller.id}" (client_credentials), which holds no MCP scope. A human's role collections do not apply to a technical token.`
+        : 'Access denied: user has no MCP roles assigned',
+    );
+  }
+  return { caller, exposition };
+}
+
+/** The library instance of the raw channel on `connection`. */
+function newMcpServer(p: {
+  connection: IAbapConnection;
+  readBuffer: ReturnType<typeof sessionReadBuffers.scope> | undefined;
+  sapContext: SapContext;
+  exposition: ReturnType<typeof describeCaller>['exposition'];
+}): EmbeddableMcpServer {
+  const { sapConfig, destination, systemType } = p.sapContext;
+  return new EmbeddableMcpServer({
+    readBuffer: p.readBuffer,
+    envelopes: createEnvelopeOwner(),
+    partsPerEnvelope: readOptions().partsPerEnvelope,
+    requestsInFlight: readOptions().requestsInFlight,
+    connection: p.connection,
+    logger: loggerAdapter,
+    systemType,
+    handlersRegistry: policyHandlerRegistry(p.exposition),
+    accessChecks: accessPolicy().accessChecks,
+    abapGitRestrictions: accessPolicy().abapGitRestrictions,
+    systemContextResolver: requestSystemContextResolver,
+    systemContextRules: requestSystemContextRules,
+    // A transport belongs to one HTTP request; the hub owns session teardown.
+    transportCloseEndsSession: false,
+    // Return an unconnected NEW instance: v20 connects and closes it.
+    freshConnection: async () =>
+      destination
+        ? createConnection({
+            sapConfig: { ...sapConfig },
+            destinationName: destination.destinationName,
+          })
+        : createConnection({ sapConfig: { ...sapConfig }, systemType }),
+  });
+}
+
+/** Throws when the caller may not call the tool: roles, then restrictions. */
+function rawToolGate(
+  exposition: ReturnType<typeof describeCaller>['exposition'],
+): (name: string) => void {
+  const policyMap = buildRawToolExpositionMap();
+  return (name: string) => {
+    assertToolAllowed(name, policyMap.get(name), exposition);
+    assertAccessAllowed(name);
+  };
+}
+
+/**
+ * A transport for one HTTP request. The protocol result is filtered at the
+ * hub boundary; calls are checked before dispatch, including names omitted
+ * from tools/list.
+ */
+function filteredTransport(
+  allowedTool: (name: string) => void,
+): StreamableHTTPServerTransport {
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined, // Stateless mode
+    enableJsonResponse: true,
+    allowedOrigins: undefined,
+    allowedHosts: undefined,
+    enableDnsRebindingProtection: false,
+  });
+  const send = transport.send.bind(transport);
+  transport.send = async (message, options) => {
+    if (
+      'result' in message &&
+      message.result &&
+      'tools' in message.result &&
+      Array.isArray(message.result.tools)
+    ) {
+      const listed: { name: string }[] = message.result.tools;
+      // The stateful tools with the hub's descriptions (state-tools.ts).
+      const stateTools = stateToolDocs().filter(
+        (doc) => !listed.some((tool) => tool.name === doc.name),
+      );
+      message = {
+        ...message,
+        result: {
+          ...message.result,
+          tools: [...listed, ...stateTools].filter((tool) => {
+            try {
+              allowedTool(tool.name);
+              return true;
+            } catch {
+              return false;
+            }
+          }),
+        },
+      };
+    }
+    return send(message, options);
+  };
+  return transport;
+}
+
+/** A refused tools/call answered as its JSON-RPC result; true when refused. */
+function refusedToolCall(
+  rpc: RpcBody | undefined,
+  allowedTool: (name: string) => void,
+  res: ServerResponse,
+): boolean {
+  if (rpc?.method !== 'tools/call') return false;
+  try {
+    allowedTool(rpc.params?.name ?? '');
+    return false;
+  } catch (error) {
+    writeToolResult(res, rpc.id ?? null, {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: error instanceof Error ? error.message : String(error),
+        },
+      ],
+    });
+    return true;
+  }
+}
+
+function writeToolResult(
+  res: ServerResponse,
+  id: string | number | null,
+  result: ToolResultLike,
+): void {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+}
+
+/** The request's system scope (responsible, login, master system). */
+function requestSystemOf(
+  httpReq: IncomingMessage,
+): Parameters<typeof runWithRequestSystem>[0] {
+  return {
+    ...resolveRequestSystem(httpReq.headers),
+    abapGitRemote: requestContextFromHeaders(httpReq.headers).abapGitRemote,
+  };
+}
+
+/**
+ * A stateful tool's call on the binding of the hub session; every failure
+ * answers the JSON-RPC call, as the server's own registration does: invalid
+ * arguments included.
+ */
+function callSessionStateTool(
+  name: string,
+  args: ToolArgs,
+  p: {
+    session: LongSession | undefined;
+    userId: string;
+    connection: IAbapConnection;
+    readBuffer: ReturnType<typeof sessionReadBuffers.scope> | undefined;
+    exposition: ReturnType<typeof describeCaller>['exposition'];
+  },
+): Promise<ToolResultLike> {
+  return callStateTool(name, args, {
+    session: p.session,
+    userId: p.userId,
+    context: {
+      connection: p.connection,
+      logger: loggerAdapter,
+      readBuffer: p.readBuffer,
+    },
+    // What this caller's direct calls pass, writes included.
+    policy: {
+      allowed: new Set(
+        policyHandlerRegistry(p.exposition)
+          .getHandlerGroups()
+          .flatMap((group) => group.getHandlers())
+          .map((entry) => entry.toolDefinition.name),
+      ),
+      readsOnly: false,
+    },
+  }).catch(failureAnswer);
+}
+
+/** What the raw route runs for one request. */
+export interface McpRequestHandler {
+  handle: McpServerResult['handle'];
+  cleanup: McpServerResult['cleanup'];
+}
+
+/**
+ * The raw channel inside a hub session: one library instance per session,
+ * on the session's held connection (`acquireSessionConnection`: the same
+ * credential rules as the agent channels), so locks, a batch and read
+ * envelopes last as long as the session. Every request of the session runs
+ * in the session's queue, on a transport of its own connected to that
+ * instance; the instance goes when the session's connection changes or the
+ * session closes. The system is a destination's (BTP ABAP, Cloud Connector)
+ * or the one x-sap-url names with its credentials. `undefined` when the
+ * request is not one: no live session, or a message that does not reach SAP.
+ */
+export async function sessionMcpHandler(
+  req: Request,
+  res: Response,
+  opts: { establish: boolean },
+): Promise<McpRequestHandler | undefined> {
+  if (!opts.establish) return undefined;
+  const { key } = resolveSessionKey(req);
+  const sessions = longSessionsIfReady();
+  if (!key || !sessions) return undefined;
+  const sapContext = await extractSapContext(req);
+  const destination = sapContext.destination?.destinationName;
+  const { caller, exposition } = callerExposition();
+  const session = sessions.get(caller.id, key);
+  if (!session) return undefined;
+  // A destination's connection (BTP ABAP, Cloud Connector), else the system
+  // the request names by x-sap-url with its own credentials.
+  const sessionConnection = () =>
+    destination
+      ? acquireSessionConnection(session, req, res, destination)
+      : acquireDirectSessionConnection(
+          session,
+          req,
+          res,
+          directSystemKey(sapContext),
+          directCredential(sapContext, caller.id),
+          () => establishDirectConnection(req, res, sapContext),
+        );
+  const log = cds.log('mcp-manager');
+  const allowedTool = rawToolGate(exposition);
+
+  const handle = async (
+    httpReq: IncomingMessage,
+    httpRes: ServerResponse,
+    body: unknown,
+  ): Promise<void> => {
+    const rpc = body as RpcBody;
+    if (refusedToolCall(rpc, allowedTool, httpRes)) return;
+    const ran = await runWithRequestSystem(requestSystemOf(httpReq), () =>
+      sessions.run(session, async () => {
+        const acquired = await sessionConnection();
+        if (acquired.handled) return;
+        const connection = acquired.connection;
+        const sapIdentity = connectionSapIdentity(connection);
+        const readBuffer = sapIdentity
+          ? sessionReadBuffers.scope(caller.id, session.key, sapIdentity)
+          : undefined;
+        const name = rpc?.params?.name;
+        if (
+          rpc?.jsonrpc === '2.0' &&
+          rpc.method === 'tools/call' &&
+          rpc.id !== undefined &&
+          name &&
+          isStateTool(name)
+        ) {
+          const result = await callSessionStateTool(
+            name,
+            rpc.params?.arguments ?? {},
+            { session, userId: caller.id, connection, readBuffer, exposition },
+          );
+          writeToolResult(httpRes, rpc.id, result);
+          return;
+        }
+        const server = await sessionInstance(session, connection, () =>
+          newMcpServer({ connection, readBuffer, sapContext, exposition }),
+        );
+        const transport = filteredTransport(allowedTool);
+        // The answer is written when the call ends, after handleRequest
+        // returns: the transport stays until the response is done.
+        const answered = new Promise<void>((resolve) =>
+          httpRes.once('close', resolve),
+        );
+        await server.connect(transport);
+        try {
+          await transport.handleRequest(httpReq, httpRes, body);
+          await answered;
+        } finally {
+          try {
+            await transport.close();
+          } catch (err) {
+            log.warn('Failed to close transport of a session request', {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+      }),
+    );
+    if (ran && 'refused' in ran && !httpRes.headersSent) {
+      writeToolResult(httpRes, rpc?.id ?? null, {
+        isError: true,
+        content: [{ type: 'text', text: ran.refused }],
+      });
+    }
+  };
+
+  // The session owns the instance and the connection: a request ends nothing.
+  return { handle, cleanup: async () => undefined };
+}
+
+/** The system a request names by x-sap-url: kind, URL and client. */
+function directSystemKey(sapContext: SapContext): string {
+  return JSON.stringify([
+    sapContext.systemType,
+    sapContext.sapConfig.url,
+    sapContext.sapConfig.client ?? '',
+  ]);
+}
+
+/** What a request on x-sap-url authenticates with: its login, or the JWT. */
+function directCredential(
+  sapContext: SapContext,
+  hubUserId: string,
+): CredentialBinding {
+  const { sapConfig } = sapContext;
+  const scope = sapConfig.client ? { sapClient: sapConfig.client } : {};
+  if (sapConfig.authType === 'basic')
+    return { kind: 'basic', sapLogin: sapConfig.username, ...scope };
+  if (sapConfig.jwtToken)
+    return {
+      kind: 'jwt',
+      jwtUser: hubUserId,
+      jwt: sapConfig.jwtToken,
+      ...scope,
+    };
+  return { kind: 'none', ...scope };
+}
+
+/**
+ * A connection to the system named by x-sap-url, connected and its identity
+ * bound, as the per-request server opens one; a failed connect is answered
+ * 401 here.
+ */
+async function establishDirectConnection(
+  req: Request,
+  res: Response,
+  sapContext: SapContext,
+): Promise<EstablishResult> {
+  const { sapConfig, systemType } = sapContext;
+  const connection = createConnection({ sapConfig, systemType });
+  try {
+    await connection.connect();
+    processConnectionOpened(connection);
+    bindSystemIdentity(connection, {
+      systemType,
+      sapConfig,
+      jwt: bearerToken(req.headers.authorization),
+    });
+    await warmSystemIdentity(connection, systemType);
+    return { connection, handled: false };
+  } catch (err) {
+    await safeStop(connection);
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        error: {
+          type: 'SAP_CREDENTIALS_FAILED',
+          message: `SAP connection failed for ${sapConfig.url}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        },
+      }),
+    );
+    return { handled: true };
+  }
+}
+
+/**
+ * The session's instance on `connection`: the held one, else a new one in
+ * place of an instance on a connection the session no longer holds.
+ */
+async function sessionInstance(
+  session: LongSession,
+  connection: IAbapConnection,
+  build: () => EmbeddableMcpServer,
+): Promise<EmbeddableMcpServer> {
+  const held = session.mcpInstance;
+  if (held && held.connection === connection && held.server) return held.server;
+  session.mcpInstance = undefined;
+  await held?.close();
+  const server = build();
+  const log = cds.log('mcp-manager');
+  session.mcpInstance = {
+    connection,
+    server,
+    // The connection is the session's: dropSessionConnection stops it.
+    close: async () => {
+      try {
+        await server.dispose();
+      } catch (err) {
+        log.warn('Failed to dispose a session MCP instance', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        try {
+          await server.terminalClose();
+        } catch (err) {
+          log.warn('Failed to close a session MCP instance', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    },
+  };
+  return server;
+}
+
 /**
  * Create MCP server instance for a single HTTP request
  *
@@ -360,20 +805,7 @@ export async function createMCPServerForRequest(
 
     // Resolve exposition from CAP auth (cds.context.user) — before any
     // connection is built, so a refused caller costs no SAP session.
-    // `describeCaller` reports WHO as well as WHAT, because the two are
-    // routinely confused: a technical token runs as `system` with the client's
-    // own scopes, so a human holding every role collection can still arrive
-    // here as reader-only.
-    const caller = describeCaller(cds.context?.user);
-    const exposition = caller.exposition;
-
-    if (exposition.length === 0) {
-      throw new Error(
-        caller.technical
-          ? `Access denied: authenticated as technical client "${caller.id}" (client_credentials), which holds no MCP scope. A human's role collections do not apply to a technical token.`
-          : 'Access denied: user has no MCP roles assigned',
-      );
-    }
+    const { caller, exposition } = callerExposition();
 
     log.info('Resolved MCP exposition for caller', caller);
 
@@ -440,39 +872,15 @@ export async function createMCPServerForRequest(
           : undefined;
       // Script runs and resources are not this instance's: they live in the
       // binding of the request's hub session (state-tools.ts), dispatched below.
-      const mcpServer = new EmbeddableMcpServer({
-        readBuffer,
-        envelopes: createEnvelopeOwner(),
-        partsPerEnvelope: readOptions().partsPerEnvelope,
-        requestsInFlight: readOptions().requestsInFlight,
+      const mcpServer = newMcpServer({
         connection,
-        logger: loggerAdapter,
-        systemType,
-        handlersRegistry: policyHandlerRegistry(exposition),
-        accessChecks: accessPolicy().accessChecks,
-        abapGitRestrictions: accessPolicy().abapGitRestrictions,
-        systemContextResolver: requestSystemContextResolver,
-        systemContextRules: requestSystemContextRules,
-        // A transport belongs to one HTTP request; the hub owns session teardown.
-        transportCloseEndsSession: false,
-        // Return an unconnected NEW instance: v20 connects and closes it.
-        freshConnection: async () =>
-          destination
-            ? createConnection({
-                sapConfig: { ...sapConfig },
-                destinationName: destination.destinationName,
-              })
-            : createConnection({ sapConfig: { ...sapConfig }, systemType }),
+        readBuffer,
+        sapContext,
+        exposition,
       });
 
-      // Create NEW transport for this request
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined, // Stateless mode
-        enableJsonResponse: true,
-        allowedOrigins: undefined,
-        allowedHosts: undefined,
-        enableDnsRebindingProtection: false,
-      });
+      const allowedTool = rawToolGate(exposition);
+      const transport = filteredTransport(allowedTool);
 
       // A run started in one request is read in the next one of the same
       // hub session: the call goes to that session's binding, serialised
@@ -481,24 +889,14 @@ export async function createMCPServerForRequest(
         name: string,
         args: ToolArgs,
       ): Promise<ToolResultLike> => {
-        // Every failure answers the JSON-RPC call, as the server's own
-        // registration does: invalid arguments included.
         const call = (live: typeof session | undefined) =>
-          callStateTool(name, args, {
+          callSessionStateTool(name, args, {
             session: live || undefined,
             userId: caller.id,
-            context: { connection, logger: loggerAdapter, readBuffer },
-            // What this caller's direct calls pass, writes included.
-            policy: {
-              allowed: new Set(
-                policyHandlerRegistry(exposition)
-                  .getHandlerGroups()
-                  .flatMap((group) => group.getHandlers())
-                  .map((entry) => entry.toolDefinition.name),
-              ),
-              readsOnly: false,
-            },
-          }).catch(failureAnswer);
+            connection,
+            readBuffer,
+            exposition,
+          });
         if (!sessions || !session) return call(undefined);
         const result = await sessions.run(session, () => call(session));
         return 'refused' in result
@@ -507,44 +905,6 @@ export async function createMCPServerForRequest(
               content: [{ type: 'text', text: result.refused }],
             }
           : result;
-      };
-
-      const policyMap = buildRawToolExpositionMap();
-      const allowedTool = (name: string) => {
-        assertToolAllowed(name, policyMap.get(name), exposition);
-        assertAccessAllowed(name);
-      };
-      // Filter the protocol result at the hub boundary; calls are checked below
-      // before dispatch, including names omitted from tools/list.
-      const send = transport.send.bind(transport);
-      transport.send = async (message, options) => {
-        if (
-          'result' in message &&
-          message.result &&
-          'tools' in message.result &&
-          Array.isArray(message.result.tools)
-        ) {
-          const listed: { name: string }[] = message.result.tools;
-          // The stateful tools with the hub's descriptions (state-tools.ts).
-          const stateTools = stateToolDocs().filter(
-            (doc) => !listed.some((tool) => tool.name === doc.name),
-          );
-          message = {
-            ...message,
-            result: {
-              ...message.result,
-              tools: [...listed, ...stateTools].filter((tool) => {
-                try {
-                  allowedTool(tool.name);
-                  return true;
-                } catch {
-                  return false;
-                }
-              }),
-            },
-          };
-        }
-        return send(message, options);
       };
 
       // Connect transport to MCP server
@@ -639,74 +999,39 @@ export async function createMCPServerForRequest(
         res: ServerResponse,
         body: unknown,
       ): Promise<void> => {
-        const rpc = body as {
-          method?: string;
-          id?: string | number;
-          jsonrpc?: string;
-          params?: { name?: string; arguments?: ToolArgs };
-        };
-        if (rpc?.method === 'tools/call') {
-          try {
-            allowedTool(rpc.params?.name ?? '');
-          } catch (error) {
+        const rpc = body as RpcBody;
+        if (refusedToolCall(rpc, allowedTool, res)) return Promise.resolve();
+        return runWithRequestSystem(requestSystemOf(httpReq), async () => {
+          const name = rpc?.params?.name;
+          const args = rpc?.params?.arguments ?? {};
+          if (
+            rpc?.jsonrpc === '2.0' &&
+            rpc.method === 'tools/call' &&
+            rpc.id !== undefined &&
+            name &&
+            isReadEnvelopeCall(name, args)
+          ) {
+            rawEnvelopeRun = envelopeCall(name, args);
+            const result = await rawEnvelopeRun;
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: rpc.id ?? null,
-                result: {
-                  isError: true,
-                  content: [
-                    {
-                      type: 'text',
-                      text:
-                        error instanceof Error ? error.message : String(error),
-                    },
-                  ],
-                },
-              }),
-            );
-            return Promise.resolve();
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+            return;
           }
-        }
-        return runWithRequestSystem(
-          {
-            ...resolveRequestSystem(httpReq.headers),
-            abapGitRemote: requestContextFromHeaders(httpReq.headers)
-              .abapGitRemote,
-          },
-          async () => {
-            const name = rpc?.params?.name;
-            const args = rpc?.params?.arguments ?? {};
-            if (
-              rpc?.jsonrpc === '2.0' &&
-              rpc.method === 'tools/call' &&
-              rpc.id !== undefined &&
-              name &&
-              isReadEnvelopeCall(name, args)
-            ) {
-              rawEnvelopeRun = envelopeCall(name, args);
-              const result = await rawEnvelopeRun;
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
-              return;
-            }
-            if (
-              rpc?.jsonrpc === '2.0' &&
-              rpc.method === 'tools/call' &&
-              rpc.id !== undefined &&
-              name &&
-              isStateTool(name)
-            ) {
-              rawEnvelopeRun = stateCall(name, args);
-              const result = await rawEnvelopeRun;
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
-              return;
-            }
-            await transport.handleRequest(httpReq, res, body);
-          },
-        );
+          if (
+            rpc?.jsonrpc === '2.0' &&
+            rpc.method === 'tools/call' &&
+            rpc.id !== undefined &&
+            name &&
+            isStateTool(name)
+          ) {
+            rawEnvelopeRun = stateCall(name, args);
+            const result = await rawEnvelopeRun;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+            return;
+          }
+          await transport.handleRequest(httpReq, res, body);
+        });
       };
 
       return {

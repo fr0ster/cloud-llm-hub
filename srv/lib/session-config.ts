@@ -86,6 +86,17 @@ export function loadSessionConfig(
   };
 }
 
+/**
+ * Whether a request may name the SAP system itself (`x-sap-url` with its
+ * credentials) instead of a destination (LLM_AGENT_DIRECT_SAP_CONNECTION).
+ * Off by default: the hub reaches SAP only through destinations.
+ */
+export function directSapAllowed(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.LLM_AGENT_DIRECT_SAP_CONNECTION === 'true';
+}
+
 let cached: SessionConfig | undefined;
 
 export function sessionConfig(): SessionConfig {
