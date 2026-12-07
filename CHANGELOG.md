@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+## [12.5.0] - 2026-12-07
+
 ### Added
 
 - Hub-wide SAP access restrictions: start-time action allow/deny policy and package, request and table lists apply to plain MCP, agents and scripts without changing the tool corpus. Configure the library's MCP_* settings or LLM_AGENT_RESTRICTIONS_FILE; invalid configuration stops startup.
