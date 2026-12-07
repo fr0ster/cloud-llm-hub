@@ -133,7 +133,7 @@ export interface StateCall {
  * channel, as one hub session's binding serves its agents and its plain MCP
  * calls alike.
  */
-function bindingExporterOptions(): HandlerExporterOptions {
+export function bindingExporterOptions(): HandlerExporterOptions {
   return {
     systemContextResolver: requestSystemContextResolver,
     systemContextRules: requestSystemContextRules,
@@ -142,6 +142,8 @@ function bindingExporterOptions(): HandlerExporterOptions {
     includeSystem: true,
     includeData: true,
     includeSearch: true,
+    // The policy's `admit` decides first, as for every other tool.
+    includeAbapGit: true,
     partsPerEnvelope: readOptions().partsPerEnvelope,
     requestsInFlight: readOptions().requestsInFlight,
     logger: loggerAdapter,
@@ -234,7 +236,7 @@ function wireResult(result: ToolResultLike): ToolResultLike {
 /** The hub's texts: the library's are defaults (scripts are pipelines here). */
 const HUB_DESCRIPTIONS: Record<string, string> = {
   RunScript:
-    "Build a deterministic pipeline: a JavaScript program calls the session's tools by name with mcp.call(name, args), processes their results and passes data from one tool to the next inside the program. Use it when several tool calls feed each other or a large amount of data must be reduced: only what the program returns enters the conversation, so intermediate results cost no context. Return only what the next step needs (for example a call or dependency graph with object, include and line references), never whole sources or full result lists. mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields; a failed call resolves with isError instead of throwing. A program saved with WriteResource (kind script) runs again by its URI with script_uri. A call or two whose results the next step needs in full gains nothing from a script. The run is asynchronous: this call returns a handle; read the state and the program's return value with GetScriptRun.",
+    "Build a deterministic pipeline: a JavaScript program calls the session's tools by name with mcp.call(name, args), processes their results and passes data from one tool to the next inside the program. Use it when several tool calls feed each other or a large amount of data must be reduced: only what the program returns enters the conversation, so intermediate results cost no context. Return only what the next step needs (for example a call or dependency graph with object, include and line references), never whole sources or full result lists. mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields; a failed call resolves with isError instead of throwing. A program saved with WriteResource (kind script) runs again by its URI with script_uri; pass the values it works on in args, a JSON object the program reads as args, instead of writing the program again. A call or two whose results the next step needs in full gains nothing from a script. The run is asynchronous: this call returns a handle; read the state and the program's return value with GetScriptRun.",
   GetScriptRun:
     "Reads one of this session's script runs by its handle: its state and, once the run has ended, the program's return value or its error. Without a handle, lists this session's runs.",
   WriteResource:
