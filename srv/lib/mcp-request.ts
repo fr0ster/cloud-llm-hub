@@ -1,6 +1,7 @@
 /**
  * Classification of an inbound MCP (JSON-RPC) message.
  */
+import { isToolDenied } from './access-restrictions';
 
 /**
  * Methods the MCP server answers on its own, without ever reaching SAP.
@@ -33,6 +34,18 @@ function messageNeedsSap(message: unknown): boolean {
   const method = (message as { method?: unknown }).method;
   if (typeof method !== 'string') return true;
   if (method.startsWith('notifications/')) return false;
+  // A denied tool is answered by the hub, not a SAP session.
+  if (method === 'tools/call' && 'params' in message) {
+    const params = message.params;
+    if (
+      params &&
+      typeof params === 'object' &&
+      'name' in params &&
+      typeof params.name === 'string' &&
+      isToolDenied(params.name)
+    )
+      return false;
+  }
   return !SAP_FREE_METHODS.has(method);
 }
 

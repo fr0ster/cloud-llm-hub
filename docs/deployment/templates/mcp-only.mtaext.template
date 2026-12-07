@@ -12,6 +12,15 @@ extends: cloud-llm-hub
 version: 1.0.0
 
 parameters:
+  # SAP access restrictions (optional; see DEPLOY_GUIDE.md).
+  # LLM_AGENT_RESTRICTIONS_FILE: ""
+  # MCP_ALLOW_ACTIONS: ""
+  # MCP_DEFAULT_ACTION: ""
+  # MCP_DENY_ACTIONS: ""
+  # MCP_ALLOWED_PACKAGES: ""
+  # MCP_ALLOWED_REQUESTS: ""
+  # MCP_DENIED_TABLES: ""
+  # MCP_ALLOWED_TABLES: ""
   # Client history: off (default) keeps only the current turn, including tool messages.
   # Only off retrieves history RAG (base mta.yaml: 15; code: 5); on uses consumer history only.
   # LLM_AGENT_CLIENT_HISTORY: "off"

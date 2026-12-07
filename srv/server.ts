@@ -58,6 +58,7 @@ import {
 } from './agent-manager';
 import { createAgentMcpServerForRequest } from './agent-mcp';
 import { handleAnthropicMessages } from './anthropic-handler';
+import { accessPolicy } from './lib/access-restrictions';
 import { createAgentProfileWaiter } from './lib/agent-profile-seeds';
 import { createBasicToBearerMiddleware } from './lib/basic-to-bearer';
 import { getAvailableDestinations } from './lib/btp-destinations';
@@ -602,6 +603,7 @@ cds.on('bootstrap', (app: Application) => {
   // Configuration shape errors stop the server here, before it listens. The
   // instances are built from it later, in `served`.
   getAgentConfig();
+  accessPolicy();
   readOptions();
   // After getAgentConfig(): the default store follows the session RAG backend.
   // Logged here, not in agent-config.ts, which session-config imports.

@@ -17,6 +17,7 @@ import {
   type JSONRPCResultResponse,
   LATEST_PROTOCOL_VERSION,
 } from '@modelcontextprotocol/sdk/types.js';
+import { accessPolicy } from './access-restrictions';
 import type { ExpositionLevel } from './exposition';
 import { loggerAdapter } from './logger';
 import { rawHandlerRegistry } from './raw-handler-registry';
@@ -43,6 +44,7 @@ class ReadDispatcher extends BaseMcpServer {
     const options = readOptions();
     super({
       name: 'hub-read-dispatcher',
+      accessChecks: accessPolicy().accessChecks,
       logger: loggerAdapter,
       systemType: connectionSystemType(context.connection),
       systemContextResolver: requestSystemContextResolver,

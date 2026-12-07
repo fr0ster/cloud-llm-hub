@@ -1,3 +1,4 @@
+import { withoutDenied } from '@mcp-abap-adt/lib';
 import {
   AbapGitHandlersGroup,
   BackgroundRunHandlersGroup,
@@ -5,6 +6,7 @@ import {
   CompositeHandlersRegistry,
   DataHandlersGroup,
   HighLevelHandlersGroup,
+  type IHandlerGroup,
   NoDedupStrategy,
   noConnectionContext,
   ReadOnlyHandlersGroup,
@@ -12,6 +14,7 @@ import {
   SearchHandlersGroup,
   SystemHandlersGroup,
 } from '@mcp-abap-adt/lib/handlers';
+import { accessPolicy } from './access-restrictions';
 import { AdditionalReadHandlersGroup } from './additional-read-handlers';
 import type { ExpositionLevel } from './exposition';
 import {
@@ -26,7 +29,11 @@ import {
 } from './tool-exposition-map';
 
 export function rawHandlerRegistry(exposition: ExpositionLevel[]) {
-  return new CompositeHandlersRegistry(rawHandlerGroups(exposition));
+  return new CompositeHandlersRegistry(
+    restrictGroups(rawHandlerGroups(exposition)),
+    true,
+    restrictGroups,
+  );
 }
 
 /**
@@ -59,30 +66,50 @@ function filteredRegistry(
   ) => boolean,
 ) {
   const policy = buildRawToolExpositionMap();
-  const groups = rawHandlerGroups(exposition).flatMap((group) => {
-    const allowed = group.getHandlers().filter(({ toolDefinition }) => {
-      const annotations = toolDefinitionAnnotations(toolDefinition);
-      if (!keep(toolDefinition.name, annotations)) return false;
-      try {
-        assertToolAllowed(
-          toolDefinition.name,
-          policy.get(toolDefinition.name),
-          exposition,
-          annotations,
-        );
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    if (!allowed.length) return [];
-    group.getHandlers = () => allowed;
-    return [group];
-  });
-  return new CompositeHandlersRegistry(groups);
+  const groups = restrictGroups(rawHandlerGroups(exposition)).flatMap(
+    (group) => {
+      const allowed = group.getHandlers().filter(({ toolDefinition }) => {
+        const annotations = toolDefinitionAnnotations(toolDefinition);
+        if (!keep(toolDefinition.name, annotations)) return false;
+        try {
+          assertToolAllowed(
+            toolDefinition.name,
+            policy.get(toolDefinition.name),
+            exposition,
+            annotations,
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      if (!allowed.length) return [];
+      group.getHandlers = () => allowed;
+      return [group];
+    },
+  );
+  return new CompositeHandlersRegistry(groups, true, restrictGroups);
 }
 
-function rawHandlerGroups(exposition: ExpositionLevel[]): BaseHandlerGroup[] {
+// Apply the same policy to explicit groups and any groups inferred by the server.
+function restrictGroups(groups: BaseHandlerGroup[]): BaseHandlerGroup[];
+function restrictGroups(groups: IHandlerGroup[]): IHandlerGroup[];
+function restrictGroups(groups: IHandlerGroup[]) {
+  const { restrictions, allowed } = accessPolicy();
+  return withoutDenied(groups, restrictions.deniedActions, restrictions).map(
+    (group) => {
+      const entries = group
+        .getHandlers()
+        .filter((entry) => allowed.has(entry.toolDefinition.name));
+      group.getHandlers = () => entries;
+      return group;
+    },
+  );
+}
+
+export function rawHandlerGroups(
+  exposition: ExpositionLevel[],
+): BaseHandlerGroup[] {
   const context = noConnectionContext();
   const high = exposition.includes('high')
     ? [new HighLevelHandlersGroup(context)]

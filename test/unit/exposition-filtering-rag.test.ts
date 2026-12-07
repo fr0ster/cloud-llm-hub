@@ -1,10 +1,21 @@
+import {
+  type IRag,
+  type RagResult,
+  TextOnlyEmbedding,
+} from '@mcp-abap-adt/llm-agent';
 import { ExpositionFilteringRag } from '../../srv/agent-manager';
 
-type Row = { score: number; metadata: Record<string, unknown> };
+type Row = Omit<RagResult, 'text'>;
+const embedding = new TextOnlyEmbedding('test');
 
-function innerWith(rows: Row[]) {
+function innerWith(rows: Row[]): IRag {
   return {
-    query: async () => ({ ok: true as const, value: rows }),
+    query: async () => ({
+      ok: true as const,
+      value: rows.map((row) => ({ text: '', ...row })),
+    }),
+    getById: async () => ({ ok: true, value: null }),
+    healthCheck: async () => ({ ok: true, value: undefined }),
     writer: () => undefined,
   };
 }
@@ -12,14 +23,14 @@ function innerWith(rows: Row[]) {
 describe('ExpositionFilteringRag exposition filter', () => {
   const rows: Row[] = [
     { score: 0.9, metadata: { id: 'tool:CreateDomain', exposition: 'high' } },
-    { score: 0.8, metadata: { id: 'tool:HandlerLowLevel' } }, // untagged tool
+    { score: 0.8, metadata: { id: 'tool:GetPackageContents' } }, // untagged tool
     { score: 0.75, metadata: { id: 'skill:creating-domain' } }, // write skill → high
     { score: 0.7, metadata: { id: 'skill:some-consumer-skill' } }, // untagged skill
   ];
 
   it('keeps an UNtagged skill regardless of role (instructions default)', async () => {
-    const rag = new ExpositionFilteringRag(innerWith(rows) as any);
-    const res = await rag.query({} as never, 10, {
+    const rag = new ExpositionFilteringRag(innerWith(rows));
+    const res = await rag.query(embedding, 10, {
       ragFilter: { exposition: ['readonly', 'search'] },
     });
     if (!res.ok) throw new Error('query failed');
@@ -32,8 +43,8 @@ describe('ExpositionFilteringRag exposition filter', () => {
     // nothing. The TOOL it describes is what the role gates, and the call is
     // refused by assertToolAllowed — so the executor gets a real error to
     // report rather than silently narrating a create it never performed.
-    const rag = new ExpositionFilteringRag(innerWith(rows) as any);
-    const res = await rag.query({} as never, 10, {
+    const rag = new ExpositionFilteringRag(innerWith(rows));
+    const res = await rag.query(embedding, 10, {
       ragFilter: { exposition: ['readonly', 'search', 'system'] },
     });
     if (!res.ok) throw new Error('query failed');
@@ -43,8 +54,8 @@ describe('ExpositionFilteringRag exposition filter', () => {
   });
 
   it('keeps a WRITE skill for a role that has its exposition', async () => {
-    const rag = new ExpositionFilteringRag(innerWith(rows) as any);
-    const res = await rag.query({} as never, 10, {
+    const rag = new ExpositionFilteringRag(innerWith(rows));
+    const res = await rag.query(embedding, 10, {
       ragFilter: { exposition: ['readonly', 'search', 'system', 'high'] },
     });
     if (!res.ok) throw new Error('query failed');
@@ -54,13 +65,13 @@ describe('ExpositionFilteringRag exposition filter', () => {
   });
 
   it('still drops an untagged TOOL when a role filter is active', async () => {
-    const rag = new ExpositionFilteringRag(innerWith(rows) as any);
-    const res = await rag.query({} as never, 10, {
+    const rag = new ExpositionFilteringRag(innerWith(rows));
+    const res = await rag.query(embedding, 10, {
       ragFilter: { exposition: ['high'] },
     });
     if (!res.ok) throw new Error('query failed');
     const ids = res.value.map((r) => r.metadata.id);
-    expect(ids).not.toContain('tool:HandlerLowLevel');
+    expect(ids).not.toContain('tool:GetPackageContents');
     expect(ids).toContain('tool:CreateDomain');
   });
 
@@ -68,8 +79,8 @@ describe('ExpositionFilteringRag exposition filter', () => {
     // Measured on staging: some pipeline steps search without a role filter,
     // and this used to return everything — CreateDomain included — to a reader.
     // Unknown caller now means the least privilege, not all of it.
-    const rag = new ExpositionFilteringRag(innerWith(rows) as any);
-    const res = await rag.query({} as never, 10, {});
+    const rag = new ExpositionFilteringRag(innerWith(rows));
+    const res = await rag.query(embedding, 10, {});
     if (!res.ok) throw new Error('query failed');
     const ids = res.value.map((r) => r.metadata.id);
     expect(ids).not.toContain('tool:CreateDomain');
@@ -83,7 +94,11 @@ describe('ExpositionFilteringRag — skill K cap (LLM_AGENT_SKILL_RAG_K, default
   const many: Row[] = [
     {
       score: 0.99,
-      metadata: { id: 'tool:A', exposition: 'high', readOnlyHint: true },
+      metadata: {
+        id: 'tool:GetPackageContents',
+        exposition: 'high',
+        readOnlyHint: true,
+      },
     },
     { score: 0.98, metadata: { id: 'skill:s1' } },
     { score: 0.97, metadata: { id: 'skill:s2' } },
@@ -92,15 +107,19 @@ describe('ExpositionFilteringRag — skill K cap (LLM_AGENT_SKILL_RAG_K, default
     { score: 0.94, metadata: { id: 'skill:s5' } },
     {
       score: 0.93,
-      metadata: { id: 'tool:B', exposition: 'high', readOnlyHint: true },
+      metadata: {
+        id: 'tool:GetPackageTree',
+        exposition: 'high',
+        readOnlyHint: true,
+      },
     },
   ];
-  const count = (ids: unknown[], pfx: string) =>
+  const count = (ids: RagResult['metadata']['id'][], pfx: string) =>
     ids.filter((i) => typeof i === 'string' && i.startsWith(pfx)).length;
 
   it('caps skills at 3 while tools keep their full budget (role filter active)', async () => {
-    const rag = new ExpositionFilteringRag(innerWith(many) as any);
-    const res = await rag.query({} as never, 10, {
+    const rag = new ExpositionFilteringRag(innerWith(many));
+    const res = await rag.query(embedding, 10, {
       ragFilter: { exposition: ['high'] },
     });
     if (!res.ok) throw new Error('query failed');
@@ -113,12 +132,12 @@ describe('ExpositionFilteringRag — skill K cap (LLM_AGENT_SKILL_RAG_K, default
 
   it('takes the cap it is given (config.agent.skillRagK)', async () => {
     const one = new ExpositionFilteringRag(
-      innerWith(many) as any,
+      innerWith(many),
       undefined,
       undefined,
       1,
     );
-    const r1 = await one.query({} as never, 10, {
+    const r1 = await one.query(embedding, 10, {
       ragFilter: { exposition: ['high'] },
     });
     if (!r1.ok) throw new Error('query failed');
@@ -130,12 +149,12 @@ describe('ExpositionFilteringRag — skill K cap (LLM_AGENT_SKILL_RAG_K, default
     ).toBe(1);
 
     const none = new ExpositionFilteringRag(
-      innerWith(many) as any,
+      innerWith(many),
       undefined,
       undefined,
       0,
     );
-    const r0 = await none.query({} as never, 10, {
+    const r0 = await none.query(embedding, 10, {
       ragFilter: { exposition: ['high'] },
     });
     if (!r0.ok) throw new Error('query failed');
@@ -148,8 +167,8 @@ describe('ExpositionFilteringRag — skill K cap (LLM_AGENT_SKILL_RAG_K, default
   });
 
   it('caps skills when no role filter reaches it, and drops write tools', async () => {
-    const rag = new ExpositionFilteringRag(innerWith(many) as any);
-    const res = await rag.query({} as never, 10, {});
+    const rag = new ExpositionFilteringRag(innerWith(many));
+    const res = await rag.query(embedding, 10, {});
     if (!res.ok) throw new Error('query failed');
     const ids = res.value.map((r) => r.metadata.id);
     expect(count(ids, 'skill:')).toBe(3);
@@ -166,30 +185,31 @@ describe('ExpositionFilteringRag — skill K cap (LLM_AGENT_SKILL_RAG_K, default
         score: 0.99 - i * 0.001,
         metadata: { id: `skill:s${i}` },
       })),
-      { score: 0.5, metadata: { id: 'tool:Late', exposition: 'high' } },
+      { score: 0.5, metadata: { id: 'tool:CreateDomain', exposition: 'high' } },
     ];
-    const kRespectingInner = {
-      query: async (_e: unknown, reqK: number) => ({
+    const kRespectingInner: IRag = {
+      ...innerWith(rows),
+      query: async (_e, reqK) => ({
         ok: true as const,
-        value: rows.slice(0, reqK),
+        value: rows.slice(0, reqK).map((row) => ({ text: '', ...row })),
       }),
       writer: () => ({
         upsertRaw: async () => ({ ok: true as const, value: undefined }),
         deleteByIdRaw: async () => ({ ok: true as const, value: true }),
       }),
     };
-    const rag = new ExpositionFilteringRag(kRespectingInner as any);
+    const rag = new ExpositionFilteringRag(kRespectingInner);
     // Populate the store's known-skill-count via the writer (as the builder does).
     const w = rag.writer();
     if (!w) throw new Error('no writer');
     for (let i = 0; i < 18; i++) await w.upsertRaw(`skill:s${i}`, 't', {});
 
-    const res = await rag.query({} as never, 5, {
+    const res = await rag.query(embedding, 5, {
       ragFilter: { exposition: ['high'] },
     });
     if (!res.ok) throw new Error('query failed');
     const ids = res.value.map((r) => r.metadata.id);
-    expect(ids).toContain('tool:Late'); // recovered despite ranking below k*3
+    expect(ids).toContain('tool:CreateDomain'); // recovered despite ranking below k*3
     expect(count(ids, 'skill:')).toBe(3); // still capped
   });
 });
@@ -207,7 +227,7 @@ describe('ExpositionFilteringRag writer — skill re-vectorization dedup', () =>
     return {
       upserts,
       rag: {
-        query: async () => ({ ok: true as const, value: [] }),
+        ...innerWith([]),
         writer: () => backend,
       },
     };
@@ -215,7 +235,7 @@ describe('ExpositionFilteringRag writer — skill re-vectorization dedup', () =>
 
   it('embeds a skill id once and skips the re-upsert (per shared store)', async () => {
     const { upserts, rag } = recordingInner();
-    const store = new ExpositionFilteringRag(rag as any);
+    const store = new ExpositionFilteringRag(rag);
     const w = store.writer();
     if (!w) throw new Error('no writer');
     // Simulate build() upserting the same skill on two destination builds.
@@ -226,7 +246,7 @@ describe('ExpositionFilteringRag writer — skill re-vectorization dedup', () =>
 
   it('does NOT dedup non-skill (tool) upserts', async () => {
     const { upserts, rag } = recordingInner();
-    const store = new ExpositionFilteringRag(rag as any);
+    const store = new ExpositionFilteringRag(rag);
     const w = store.writer();
     if (!w) throw new Error('no writer');
     await w.upsertRaw('tool:CreateDomain', 'x', {});
@@ -236,7 +256,7 @@ describe('ExpositionFilteringRag writer — skill re-vectorization dedup', () =>
 
   it('re-vectorizes a skill after it is deleted (edited-skill path)', async () => {
     const { upserts, rag } = recordingInner();
-    const store = new ExpositionFilteringRag(rag as any);
+    const store = new ExpositionFilteringRag(rag);
     const w = store.writer();
     if (!w) throw new Error('no writer');
     await w.upsertRaw('skill:s', 'v1', {});

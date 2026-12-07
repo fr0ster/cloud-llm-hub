@@ -1,3 +1,4 @@
+import type { z } from 'zod';
 import type { ToolDocInput } from '../agent-manager';
 import { stateToolDocs } from './state-tools';
 
@@ -8,9 +9,13 @@ import { stateToolDocs } from './state-tools';
  * `HandlerExporter`, so appending a handler to `listToolsHandler` alone does
  * NOT make it RAG-selectable.
  */
-export const CLOUD_LOCAL_TOOLS: ToolDocInput[] = [
+export const CLOUD_LOCAL_TOOLS: (ToolDocInput & {
+  calls: readonly string[];
+  inputSchema: Parameters<typeof z.fromJSONSchema>[0];
+})[] = [
   {
     name: 'GetDumpSection',
+    calls: ['RuntimeGetDumpById'],
     annotations: { readOnlyHint: true },
     description:
       'Returns a runtime dump (ST22 short dump) section index, or one de-padded chapter when `section` is given.',

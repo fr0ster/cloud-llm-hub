@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
+- Hub-wide SAP access restrictions: start-time action allow/deny policy and package, request and table lists apply to plain MCP, agents and scripts without changing the tool corpus. Configure the library's MCP_* settings or LLM_AGENT_RESTRICTIONS_FILE; invalid configuration stops startup.
+
 - Session resources (@mcp-abap-adt/lib 26.5): WriteResource, ReadResource, ListResources and DiscardResource keep text under a URI for the hub session, so steps and scripts pass data by URI instead of through the conversation; RunScript runs a saved script by script_uri and passes it its values in args. Resources live in memory and end with their hub session; one resource holds up to 4 MiB by default (MCP_RESOURCE_MAX_MB, --resource-max-mb).
 
 ### Changed

@@ -1,5 +1,11 @@
 import type { ToolTrust } from '@mcp-abap-adt/llm-agent';
 import {
+  assertAccessAllowed,
+  deniedToolCount,
+  isToolDenied,
+  restrictionExporterOptions,
+} from './lib/access-restrictions';
+import {
   checkerRagResultProvenance,
   readCheckerSource,
 } from './lib/checker-source';
@@ -656,9 +662,10 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
     // k*3 could be all skills and tools would never be fetched. We know exactly how
     // many skills live in this store (the writer tracks them), so add that headroom
     // to GUARANTEE k tools are reachable even when all skills rank first.
-    const overFetchK = k * 3 + this.vectorizedSkillIds.size;
-    const readerFetchK = this.kReader * 3 + this.vectorizedSkillIds.size;
-    const writerFetchK = this.kWriter * 3 + this.vectorizedSkillIds.size;
+    const headroom = this.vectorizedSkillIds.size + deniedToolCount();
+    const overFetchK = k * 3 + headroom;
+    const readerFetchK = this.kReader * 3 + headroom;
+    const writerFetchK = this.kWriter * 3 + headroom;
 
     // TWO SEPARATE SEARCHES, each with its own k — the budget is not divided.
     // Step 1 always runs against the reader collection. Step 2 runs against the
@@ -802,6 +809,7 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
       }
       return (
         typeof id === 'string' &&
+        !isToolDenied(id.replace(/^tool:/, '')) &&
         profileToolAllowed(id.replace(/^tool:/, '')) &&
         !!r.metadata.exposition &&
         allowed.has(r.metadata.exposition as string) &&
@@ -868,7 +876,7 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
 let toolAnnotations: Map<string, ToolEffectAnnotations | undefined> | undefined;
 function getToolAnnotations(): Map<string, ToolEffectAnnotations | undefined> {
   toolAnnotations ??= new Map(
-    agentHandlerEntries().map((e) => [
+    exporterEntries().map((e) => [
       e.toolDefinition.name,
       toolDefinitionAnnotations(e.toolDefinition),
     ]),
@@ -1903,7 +1911,7 @@ export function buildToolDocs(tools: ToolDocInput[]): {
  * "create" the high-level tool does whole. The agent uses the object-oriented
  * API. abapGit is registered on the raw MCP server for upstream admission.
  */
-export function getHandlerExporterConfig() {
+export function corpusExporterConfig() {
   return {
     systemContextResolver: requestSystemContextResolver,
     systemContextRules: requestSystemContextRules,
@@ -1918,7 +1926,11 @@ export function getHandlerExporterConfig() {
   };
 }
 
-/** Static, destination-free tool list from HandlerExporter (same config as buildEmbeddedMcpAdapter). */
+export function getHandlerExporterConfig() {
+  return { ...corpusExporterConfig(), ...restrictionExporterOptions() };
+}
+
+/** Static, unrestricted destination-free tool names. */
 let embeddedToolNames: ReadonlySet<string> | undefined;
 let externalDocs: ExternalMcp | undefined;
 export function reservedToolNames(): string[] {
@@ -1981,7 +1993,7 @@ function builtInToolTrust(resolver: TrustResolver): ToolTrust {
 
 export function isEmbeddedSystemTool(name: string): boolean {
   embeddedToolNames ??= new Set(
-    agentHandlerEntries().map((e) => e.toolDefinition.name),
+    exporterEntries().map((e) => e.toolDefinition.name),
   );
   return embeddedToolNames.has(name);
 }
@@ -2051,9 +2063,9 @@ function envelopeSurface(
   };
 }
 
-export function agentHandlerEntries() {
+function exporterEntries(config = corpusExporterConfig()) {
   return [
-    ...new HandlerExporter(getHandlerExporterConfig()).getHandlerEntries(),
+    ...new HandlerExporter(config).getHandlerEntries(),
     ...additionalReadEntries(),
   ].map((entry) => {
     const def = entry.toolDefinition;
@@ -2067,8 +2079,14 @@ export function agentHandlerEntries() {
   });
 }
 
+export function agentHandlerEntries() {
+  return exporterEntries(getHandlerExporterConfig()).filter(
+    (entry) => !isToolDenied(entry.toolDefinition.name),
+  );
+}
+
 export function listToolDefsFromExporter(): ToolDocInput[] {
-  const coreTools = agentHandlerEntries().map((e) => ({
+  const coreTools = exporterEntries().map((e) => ({
     name: e.toolDefinition.name,
     annotations: toolDefinitionAnnotations(e.toolDefinition),
     description: agentToolDescription(e.toolDefinition.description),
@@ -2907,7 +2925,9 @@ export async function buildEmbeddedMcpAdapter(
   );
   const toolNames = new Set(definitions.keys());
   // Dispatched to the binding of the request's hub session (state-tools.ts).
-  for (const def of stateToolDocs()) toolNames.add(def.name);
+  for (const def of stateToolDocs()) {
+    if (!isToolDenied(def.name)) toolNames.add(def.name);
+  }
 
   log.info('Building embedded MCP client', {
     destination: destinationName,
@@ -2935,6 +2955,8 @@ export async function buildEmbeddedMcpAdapter(
       connectionALS.getStore()?.exposition,
       getToolAnnotations().get(name),
     );
+
+    assertAccessAllowed(name);
 
     // Cloud-local tool: branch before the unknown-tool
     // check. Principal-scoped via the ALS dumpScope; the raw login is never in
@@ -3098,7 +3120,10 @@ export async function buildEmbeddedMcpAdapter(
       // Append cloud-local GetDumpSection unless a core tool already claims the
       // name (same dedupe policy as the corpus). Its inputSchema is already a
       // JSON schema, so it is NOT run through toJsonSchema.
-      if (!entries.some((e) => e.toolDefinition.name === 'GetDumpSection')) {
+      if (
+        !isToolDenied('GetDumpSection') &&
+        !entries.some((e) => e.toolDefinition.name === 'GetDumpSection')
+      ) {
         const def = CLOUD_LOCAL_TOOLS[0];
         list.push({
           name: def.name,
@@ -3109,7 +3134,11 @@ export async function buildEmbeddedMcpAdapter(
       }
       // The hub's descriptions; the listed entries carry no stateful tool.
       for (const def of stateToolDocs()) {
-        if (entries.some((e) => e.toolDefinition.name === def.name)) continue;
+        if (
+          isToolDenied(def.name) ||
+          entries.some((e) => e.toolDefinition.name === def.name)
+        )
+          continue;
         list.push({
           name: def.name,
           annotations: def.annotations,
@@ -3267,6 +3296,7 @@ function destinationToolCandidateAllowed(
     : (connectionALS.getStore()?.exposition ??
       resolveExposition(['MCP_Reader']));
   return (
+    !isToolDenied(name) &&
     allowed.includes(exposition) &&
     (!isReadOnlyTools() || isReadOnlyTool(name, getToolAnnotations().get(name)))
   );
@@ -3587,7 +3617,7 @@ export function createAgentProfileSource(
     },
     catalogue: () => [
       ...[...getToolExpositionMap().keys()]
-        .filter((name) => !isRagTool(name))
+        .filter((name) => !isRagTool(name) && !isToolDenied(name))
         .map((name) => ({
           name,
           effect: isReadOnlyTool(name, getToolAnnotations().get(name))
@@ -3648,7 +3678,7 @@ export function destinationProfileToolCatalogue(external = docsMcp()) {
   return [
     { name: submitVerdictTool.name, effect: 'read' as const },
     ...[...getToolExpositionMap().keys()]
-      .filter((name: string) => !isRagTool(name))
+      .filter((name: string) => !isRagTool(name) && !isToolDenied(name))
       .map((name) => ({
         name,
         effect: isReadOnlyTool(name, getToolAnnotations().get(name))
