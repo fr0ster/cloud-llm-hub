@@ -25,6 +25,10 @@ All notable changes to this project will be documented in this file. The format 
 - Expose compact SAP and RAG read citations to coordinators and verify read claims against journaled results without allowing reads to prove writes.
 - A RAG search can be cited: each hit names its collection and record (a global hit too, on calls without a role), and a search that found nothing lists the collections it searched (`searched`). A GetScriptRun answer that reports a failed run is a successful read of that state.
 
+### Security
+
+- Raise the glob override to 14.0.8 and minimatch to 11.0.10 (GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g, GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75); both are reached only through the test tooling (jest, istanbul).
+
 ## [12.4.0] - 2026-12-04
 
 ### Added
