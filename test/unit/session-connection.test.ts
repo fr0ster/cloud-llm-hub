@@ -78,8 +78,15 @@ jest.mock('../../srv/lib/request-connection', () => ({
   safeStop: (c?: unknown) => mockSafeStop(c),
 }));
 
-import type { LongSession } from '../../srv/lib/long-session';
+import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
+import type { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
+import type {
+  CredentialBinding,
+  LongSession,
+} from '../../srv/lib/long-session';
+import type { EstablishResult } from '../../srv/lib/request-connection';
 import {
+  acquireDirectSessionConnection,
   acquireSessionConnection,
   dropSessionConnection,
   releaseRequestConnection,
@@ -393,5 +400,160 @@ describe('dropSessionConnection', () => {
     expect(s.connection).toBeUndefined();
     expect(s.binding).toBeUndefined();
     expect(s.dumpScope).toBeUndefined();
+  });
+});
+
+it('dropping the connection closes the session library instance first', async () => {
+  const s = session();
+  await acquireSessionConnection(s, basic(), res(), 'DEST');
+  const order: string[] = [];
+  mockSafeStop.mockImplementationOnce(async () => {
+    order.push('stop connection');
+  });
+  s.mcpInstance = {
+    connection: s.connection as IAbapConnection,
+    server: {} as Partial<EmbeddableMcpServer> as EmbeddableMcpServer,
+    close: async () => {
+      order.push('close instance');
+    },
+  };
+  await dropSessionConnection(s);
+  expect(order).toEqual(['close instance', 'stop connection']);
+  expect(s.mcpInstance).toBeUndefined();
+});
+
+describe('acquireDirectSessionConnection (a system named by x-sap-url)', () => {
+  let direct = 0;
+  const establishDirect = jest.fn(
+    async (): Promise<EstablishResult> => ({
+      handled: false,
+      connection: {
+        id: `direct-${++direct}`,
+      } as Partial<IAbapConnection> as IAbapConnection,
+    }),
+  );
+  const login = (sapLogin: string): CredentialBinding => ({
+    kind: 'basic',
+    sapLogin,
+  });
+  const token = (jwt: string): CredentialBinding => ({
+    kind: 'jwt',
+    jwtUser: 'alice',
+    jwt,
+  });
+  beforeEach(() => {
+    direct = 0;
+    establishDirect.mockClear();
+  });
+
+  it('binds the request credential and keeps the agents destination', async () => {
+    const s = session();
+    const r = await acquireDirectSessionConnection(
+      s,
+      basic(),
+      res(),
+      'SYS',
+      login('ALICE'),
+      establishDirect,
+    );
+    expect(r.handled).toBe(false);
+    expect(s.connection).toEqual({ id: 'direct-1' });
+    expect(s.binding).toEqual(login('ALICE'));
+    expect(s.target).toBe('direct:SYS');
+    expect(s.destination).toBeUndefined();
+  });
+
+  it('reuses the held connection for the same credential', async () => {
+    const s = session();
+    const first = await acquireDirectSessionConnection(
+      s,
+      basic(),
+      res(),
+      'SYS',
+      login('ALICE'),
+      establishDirect,
+    );
+    const second = await acquireDirectSessionConnection(
+      s,
+      basic(),
+      res(),
+      'SYS',
+      login('ALICE'),
+      establishDirect,
+    );
+    expect(second).toEqual(first);
+    expect(establishDirect).toHaveBeenCalledTimes(1);
+    expect(mockSafeStop).not.toHaveBeenCalled();
+  });
+
+  it('refuses another SAP login 403 and keeps the connection', async () => {
+    const s = session();
+    await acquireDirectSessionConnection(
+      s,
+      basic(),
+      res(),
+      'SYS',
+      login('ALICE'),
+      establishDirect,
+    );
+    const held = s.connection;
+    const out = makeRes();
+    const r = await acquireDirectSessionConnection(
+      s,
+      basic('BOB'),
+      out as unknown as Response,
+      'SYS',
+      login('BOB'),
+      establishDirect,
+    );
+    expect(r).toEqual({ handled: true });
+    expect(out.statusCode).toBe(403);
+    expect(s.connection).toBe(held);
+  });
+
+  it('renews on a new JWT of the same user and says so', async () => {
+    const s = session();
+    await acquireDirectSessionConnection(
+      s,
+      jwt('t1'),
+      res(),
+      'SYS',
+      token('t1'),
+      establishDirect,
+    );
+    const old = s.connection;
+    const out = makeRes();
+    const r = await acquireDirectSessionConnection(
+      s,
+      jwt('t2'),
+      out as unknown as Response,
+      'SYS',
+      token('t2'),
+      establishDirect,
+    );
+    expect(r.handled).toBe(false);
+    expect(out.headers['x-clh-session-notice']).toBe('abap_session_renewed');
+    expect(mockSafeStop).toHaveBeenCalledWith(old);
+    expect(s.binding).toEqual(token('t2'));
+  });
+
+  it('a switch between a destination and x-sap-url binds anew', async () => {
+    const s = session();
+    await acquireSessionConnection(s, basic(), res(), 'DEST');
+    const viaDestination = s.connection;
+    await acquireDirectSessionConnection(
+      s,
+      basic(),
+      res(),
+      'SYS',
+      login('ALICE'),
+      establishDirect,
+    );
+    expect(mockSafeStop).toHaveBeenCalledWith(viaDestination);
+    expect(s.target).toBe('direct:SYS');
+    expect(s.destination).toBe('DEST');
+    await acquireSessionConnection(s, basic(), res(), 'DEST');
+    expect(s.target).toBe('destination:DEST');
+    expect(mockEstablish).toHaveBeenCalledTimes(2);
   });
 });

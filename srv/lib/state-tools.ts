@@ -171,7 +171,7 @@ export async function callStateTool(
     );
   if (!call.session)
     return refused(
-      'long_session_required: open a session (x-clh-session) first; nothing was sent.',
+      'long_session_required: open a hub session (POST /v1/session) and send its key in x-clh-session; nothing was sent.',
     );
   const connection: IAbapConnection = call.context.connection;
   const bindingKey = stateBindingKey(connection, call.userId);

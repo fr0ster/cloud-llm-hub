@@ -41,6 +41,14 @@ import {
 import { initUsage } from '../../srv/lib/usage/runtime';
 import { createMCPServerForRequest } from '../../srv/mcp-manager';
 
+// These requests name the SAP system by x-sap-url: the operator allows it.
+beforeAll(() => {
+  process.env.LLM_AGENT_DIRECT_SAP_CONNECTION = 'true';
+});
+afterAll(() => {
+  delete process.env.LLM_AGENT_DIRECT_SAP_CONNECTION;
+});
+
 type ServerOptions = ConstructorParameters<
   typeof import('@mcp-abap-adt/lib/embeddable').EmbeddableMcpServer
 >[0];
@@ -739,6 +747,9 @@ test('site audit pairs every owner registration with a release and preserves cha
     'lib/request-connection.ts',
     'mcp-manager.ts',
     'mcp-manager.ts',
+    // A hub session's connection to a system named by x-sap-url: opened as
+    // the per-request one, then held and released by session-connection.ts.
+    'mcp-manager.ts',
     ...excludedAcquisitions,
   ].sort();
   const auditAcquisitions = (sites: string[]): void => {
@@ -785,6 +796,13 @@ test('site audit pairs every owner registration with a release and preserves cha
       'lib/session-connection-pool.ts',
       'this.#releaseSource',
     ],
+    [
+      'mcp-manager.ts',
+      'processConnectionOpened',
+      'lib/request-connection.ts',
+      'processConnectionClosed',
+    ],
+    // The x-sap-url connection of a hub session (establishDirectConnection).
     [
       'mcp-manager.ts',
       'processConnectionOpened',
