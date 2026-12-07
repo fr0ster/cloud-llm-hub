@@ -12,7 +12,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
-- Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.5.4 and adt-clients to 49.1.1.
+- Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.5.5 and adt-clients to 49.1.1.
+- Table lists (MCP_DENIED_TABLES, MCP_ALLOWED_TABLES) also bound free SQL (@mcp-abap-adt/lib 26.5.5): every table a GetSqlQuery query reads is checked, and a query outside the lists or whose tables cannot be determined is refused before it reaches SAP. Denying GetSqlQuery is no longer needed to bound data reads with a table list.
 - Script runs and resources belong to the hub session and to the SAP system and user they were started with, on every channel and for technical clients too: another session, another SAP login or another destination sees none of them, and the session's close stops its runs and discards its resources. A call without a hub session (x-clh-session) is refused long_session_required. The library's own SessionOpen and SessionClose are not served: the hub session is the long session.
 - Agent channels run scripts through the library's exporter instead of a library server per call; a script is admitted like the calling worker's direct calls (reads only, within its roles, profile and a checker's read-only ceiling), fixed when the run starts.
 - RunScript, GetScriptRun and the resource tools carry the hub's descriptions: scripts build deterministic pipelines and keep data passed between tools out of the model's context; the executor profile says the same.
