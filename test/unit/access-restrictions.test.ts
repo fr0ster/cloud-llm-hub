@@ -57,7 +57,6 @@ import {
   buildAccessPolicy,
   loadAccessRestrictions,
   resetAccessPolicyForTest,
-  withRestrictedToolsRag,
 } from '../../srv/lib/access-restrictions';
 import { AgentReadServer } from '../../srv/lib/agent-read-server';
 import { CLOUD_LOCAL_TOOL_EXPOSITIONS } from '../../srv/lib/cloud-local-tools';
@@ -417,43 +416,6 @@ test('denied hits cannot crowd out readers or writers before step selection or r
   ).toBe(true);
   expect(readers).toHaveLength(6);
   expect(writers).toHaveLength(3);
-});
-
-test('wrapped tools RAG over-fetches to return k allowed hits ranked below denied hits', async () => {
-  // One denied catalog tool is absent from these hits, so over-fetching also
-  // brings in an extra allowed hit that the wrapper must trim.
-  setRestrictions({
-    MCP_DENY_ACTIONS: 'GetClass,GetSqlQuery,GetProgram,RunScript',
-  });
-  const names = [
-    'GetClass',
-    'GetSqlQuery',
-    'GetProgram',
-    'GetTableContents',
-    'GetPackageContents',
-    'GetDomain',
-  ];
-  const underlying = store(
-    names.map((name, index) => ({
-      text: name,
-      score: 1 / (index + 1),
-      metadata: { id: `tool:${name}` },
-    })),
-  );
-  expect(allowedToolNames().has('GetTableContents')).toBe(true);
-  expect(allowedToolNames().has('GetPackageContents')).toBe(true);
-  expect(allowedToolNames().has('GetDomain')).toBe(true);
-  const embedding = new TextOnlyEmbedding('test');
-  const wrapped = await withRestrictedToolsRag(underlying).query(embedding, 2);
-  expect(underlying.query).toHaveBeenCalledWith(
-    embedding,
-    2 + accessPolicy().denied.size,
-    undefined,
-  );
-  expect(wrapped.ok && wrapped.value.map((row) => row.metadata.id)).toEqual([
-    'tool:GetTableContents',
-    'tool:GetPackageContents',
-  ]);
 });
 
 const createArgs = {

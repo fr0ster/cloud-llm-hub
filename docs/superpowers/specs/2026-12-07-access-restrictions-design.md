@@ -123,10 +123,11 @@ Every listing and dispatch path consults that set:
   number of denied catalog names, so denied hits cannot take the places of
   allowed ones: after dropping them at least as many allowed hits remain as
   before, unless the corpus has none. The `toolsRag` given to the library's
-  retriever (`setToolsRag`) is wrapped the same way — its search asks for
-  `k + denied` hits and drops the denied ones before returning `k` — and
-  `withToolCandidateFilter` (today `destinationToolCandidateAllowed`) also
-  drops them from the candidates.
+  retriever (`setToolsRag`) is that `ExpositionFilteringRag`, so its results
+  are already restricted with the reader and writer budgets and the
+  companions kept; no further wrapper trims them. `withToolCandidateFilter`
+  (today `destinationToolCandidateAllowed`) also drops denied names from the
+  candidates.
 - **Dispatch:** a call of a name outside the set is refused before anything
   is sent — plain MCP tools/call, agent direct calls, cloud-local dispatch
   (`agent-manager.ts`, before `RuntimeGetDumpById` is reached), and the
@@ -187,8 +188,7 @@ and to the binding's exporter (`includeAbapGit: true`).
 - Listing and selection: tools/list on plain MCP and agent MCP lacks a denied
   name; the corpus docs and their hash are unchanged by a restriction; with
   denied tools outscoring allowed ones, step selection still returns
-  `kReader` / `kWriter` allowed tools, and the wrapped `toolsRag` returns `k`
-  allowed hits.
+  `kReader` / `kWriter` allowed tools and their companions.
 - `CatalogGroup`: `deny-actions=*` leaves no name.
 - Dispatch: plain MCP tools/call, an agent direct call, `GetDumpSection` and a
   script's `mcp.call` of a denied tool are refused, nothing sent (fake

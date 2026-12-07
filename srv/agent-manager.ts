@@ -4,7 +4,6 @@ import {
   assertAccessAllowed,
   deniedToolCount,
   restrictionExporterOptions,
-  withRestrictedToolsRag,
 } from './lib/access-restrictions';
 import {
   checkerRagResultProvenance,
@@ -3418,8 +3417,8 @@ export async function configureDestinationAgentBuilder(
     builder.setToolsRag(
       withDialogueRagTools(
         sessionTools
-          ? withExternalToolsRag(withRestrictedToolsRag(toolsRag), role, config)
-          : docsMcp().withToolsRag(withRestrictedToolsRag(toolsRag), role),
+          ? withExternalToolsRag(toolsRag, role, config)
+          : docsMcp().withToolsRag(toolsRag, role),
       ),
     );
     await configureToolRetriever(builder, config);

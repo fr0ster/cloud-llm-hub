@@ -15,7 +15,6 @@ import {
   type HandlerEntry,
   noConnectionContext,
 } from '@mcp-abap-adt/lib/handlers';
-import type { IRag } from '@mcp-abap-adt/llm-agent';
 import { z } from 'zod';
 import {
   CLOUD_LOCAL_TOOL_EXPOSITIONS,
@@ -163,35 +162,4 @@ export function restrictionExporterOptions() {
     accessChecks,
     abapGitRestrictions,
   };
-}
-
-/** Narrow the retriever's search without changing the stored corpus or its writer. */
-export function withRestrictedToolsRag(rag: IRag): IRag {
-  return new Proxy(rag, {
-    get(target, prop) {
-      if (prop === 'query')
-        return async (
-          ...[embedding, k, options]: Parameters<IRag['query']>
-        ) => {
-          const { denied } = accessPolicy();
-          const result = await target.query(
-            embedding,
-            k + denied.size,
-            options,
-          );
-          if (!result.ok || !denied.size) return result;
-          return {
-            ok: true as const,
-            value: result.value
-              .filter(
-                (row) =>
-                  !denied.has(String(row.metadata.id).replace(/^tool:/, '')),
-              )
-              .slice(0, k),
-          };
-        };
-      const value = Reflect.get(target, prop);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
 }
