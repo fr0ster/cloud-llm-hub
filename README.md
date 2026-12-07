@@ -237,11 +237,11 @@ Set `LLM_AGENT_RESTRICTIONS_FILE` to an optional YAML file containing the librar
 
 ```yaml
 restrictions:
-  deny-actions: [Delete*, GetSqlQuery]
+  deny-actions: [Delete*]
   allowed-packages: ['$TMP', 'ZTEAM/**']
   allowed-tables: [T000]
 ```
 
 List entries are comma-separated in environment variables and launch flags. YAML accepts sequences or strings. Exact allowed actions take precedence over matching denials; an allowlist implies a deny default unless `default-action: allow` is stated. Precedence is file < environment < launch parameter, independently for each row. The hub passes through launch flags only when its launcher accepts them; `npm start` uses `cds-serve`, which rejects unknown flags. Use the file or environment with `npm start` and on Cloud Foundry (via `.mtaext` or `cf set-env`). The file must exist in the deployed application's filesystem. Restart to apply changes. Invalid settings, a missing configured file, or both table lists stop startup; the start log reports restrictions and unmatched deny entries.
 
-Package and request checks apply only to names supplied in the call: reads are not package-checked, and an object named without its package is not resolved to a package. Table checks apply to the named table, not SQL text; **deny `GetSqlQuery` (for example `MCP_DENY_ACTIONS=GetSqlQuery`) whenever using a table list** to bound data reads. An allowed package or request list refuses abapGit link and pull (`abapgit_import_not_allowed`). SAP authorization remains the boundary. Non-SAP hub tools and external MCP tools are unaffected. See the library's [Access restrictions](https://github.com/fr0ster/mcp-abap-adt/blob/main/docs/user-guide/ACCESS_RESTRICTIONS.md) for matching, syntax, and limitations.
+Package and request checks apply only to names supplied in the call: reads are not package-checked, and an object named without its package is not resolved to a package. Table lists bound table contents and free SQL alike: `GetTableContents` is checked by its table, and a `GetSqlQuery` query by every table it reads (joins, subqueries, `WITH`, `UNION`, CDS views); a query naming a table outside the lists, or one whose tables cannot be determined, is refused `table_not_allowed` before it reaches SAP. To close SQL entirely, deny the action (`MCP_DENY_ACTIONS=GetSqlQuery`). An allowed package or request list refuses abapGit link and pull (`abapgit_import_not_allowed`). SAP authorization remains the boundary. Non-SAP hub tools and external MCP tools are unaffected. See the library's [Access restrictions](https://github.com/fr0ster/mcp-abap-adt/blob/main/docs/user-guide/ACCESS_RESTRICTIONS.md) for matching, syntax, and limitations.
