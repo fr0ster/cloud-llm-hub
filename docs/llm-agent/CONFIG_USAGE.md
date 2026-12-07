@@ -209,6 +209,7 @@ A hub session holds an ABAP connection between requests under a server-issued ke
 | `LLM_AGENT_SESSION_STORE_PATH` | `.data/sessions.db` | File of the `sqlite` store |
 | `LLM_AGENT_PLAIN_API` | off | `true` allows plain (session-less) calls on the HTTP API; any other value is off |
 | `LLM_AGENT_PLAIN_MCP` | off | `true` allows plain calls on MCP; any other value is off |
+| `LLM_AGENT_DIRECT_SAP_CONNECTION` | off | `true` lets a plain MCP request name the SAP system itself (`x-sap-url` with its credentials) instead of a destination; off, such a request is refused with 403 `DIRECT_SAP_CONNECTION_DISABLED` and the hub reaches SAP only through destinations |
 
 One TTL covers the whole session: the long session, its chat history and its session collections.
 

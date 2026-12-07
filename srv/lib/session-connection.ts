@@ -21,6 +21,7 @@ import type { CredentialBinding, LongSession } from './long-session';
 import { longSessionsIfReady } from './long-session';
 import type { DumpScope } from './principal';
 import {
+  type EstablishResult,
   establishRequestConnection,
   readRequestCredential,
   safeStop,
@@ -101,13 +102,67 @@ export async function acquireSessionConnection(
   res: Response,
   destination: string,
 ): Promise<SessionConnectionResult> {
+  return acquire(s, req, res, {
+    key: destinationTarget(destination),
+    destination,
+    establish: () => establishRequestConnection(req, res, destination),
+  });
+}
+
+/**
+ * The same for a system the request names by its own headers (`x-sap-url`
+ * with its credentials) instead of a destination: `key` names the system
+ * (URL, client, kind), `credential` is what the request authenticates
+ * with, `establish` opens and validates a connection to it,
+ * writing its own refusal to `res`. The session's destination is left as it
+ * is: it is the agents' record, and no destination was named.
+ */
+export async function acquireDirectSessionConnection(
+  s: LongSession,
+  req: Request,
+  res: Response,
+  key: string,
+  credential: CredentialBinding,
+  establish: () => Promise<EstablishResult>,
+): Promise<SessionConnectionResult> {
+  return acquire(s, req, res, {
+    key: directTarget(key),
+    credential,
+    establish,
+  });
+}
+
+function destinationTarget(destination: string): string {
+  return `destination:${destination}`;
+}
+
+function directTarget(key: string): string {
+  return `direct:${key}`;
+}
+
+async function acquire(
+  s: LongSession,
+  req: Request,
+  res: Response,
+  target: {
+    key: string;
+    destination?: string;
+    /** The request's credential, when the headers read here do not carry it. */
+    credential?: CredentialBinding;
+    establish: () => Promise<EstablishResult>;
+  },
+): Promise<SessionConnectionResult> {
+  const destination = target.destination ?? target.key;
   let notice: SessionNotice | undefined;
-  // On the same destination the credential must be the one bound. A
-  // destination switch binds anew: another system may need another user.
-  if (s.connection && s.destination === destination) {
-    const credential = readRequestCredential(req, {
-      userDependent: s.binding?.userDependent,
-    });
+  // On the same target the credential must be the one bound. A target
+  // switch binds anew: another system may need another user. A session
+  // revived after a restart holds no connection yet.
+  if (s.connection && heldTarget(s) === target.key) {
+    const credential =
+      target.credential ??
+      readRequestCredential(req, {
+        userDependent: s.binding?.userDependent,
+      });
     switch (compare(s.binding ?? { kind: 'none' }, credential)) {
       case 'same':
         return {
@@ -140,21 +195,25 @@ export async function acquireSessionConnection(
   // The new connection first: a request refused here (missing credentials,
   // failed connect) leaves the held connection, binding and destination as
   // they were. Only once it stands does the old ABAP session go.
-  const established = await establishRequestConnection(req, res, destination);
+  const established = await target.establish();
   if (established.handled || !established.connection) return { handled: true };
   if (s.connection) await dropSessionConnection(s);
   s.connection = established.connection;
+  s.target = target.key;
   if (
     usageRuntime()?.enabled('process') &&
     longSessionsIfReady()?.get(s.userId, s.key) === s
   )
     processConnectionClosed(established.connection);
   s.dumpScope = established.dumpScope;
-  s.binding = established.credential ?? readRequestCredential(req);
-  const changed = s.destination !== destination;
-  s.destination = destination;
-  setSessionDestination(s.userId, s.key, destination);
-  if (changed) longSessionsIfReady()?.touch(s.userId, s.key);
+  s.binding =
+    target.credential ?? established.credential ?? readRequestCredential(req);
+  if (target.destination !== undefined) {
+    const changed = s.destination !== target.destination;
+    s.destination = target.destination;
+    setSessionDestination(s.userId, s.key, target.destination);
+    if (changed) longSessionsIfReady()?.touch(s.userId, s.key);
+  }
   if (notice) res.setHeader(SESSION_NOTICE_HEADER, notice);
   return {
     connection: established.connection,
@@ -162,6 +221,15 @@ export async function acquireSessionConnection(
     handled: false,
     ...(notice ? { notice } : {}),
   };
+}
+
+/**
+ * Where the held connection goes. A connection opened before targets were
+ * recorded went to the session's destination.
+ */
+function heldTarget(s: LongSession): string | undefined {
+  if (s.target) return s.target;
+  return s.destination ? destinationTarget(s.destination) : undefined;
 }
 
 /** End of a request: a connection the session holds stays open; any other is stopped. */
@@ -175,9 +243,15 @@ export async function releaseRequestConnection(
 
 /** Stops the held connection and forgets it with its credential. */
 export async function dropSessionConnection(s: LongSession): Promise<void> {
+  // The library instance on this connection goes first: its state belongs to
+  // the ABAP session that ends here (mcp-manager.ts).
+  const instance = s.mcpInstance;
+  s.mcpInstance = undefined;
+  await instance?.close().catch(() => undefined);
   const connection = s.connection;
   if (connection) processConnectionOpened(connection);
   s.connection = undefined;
+  s.target = undefined;
   s.dumpScope = undefined;
   s.binding = undefined;
   await safeStop(connection);

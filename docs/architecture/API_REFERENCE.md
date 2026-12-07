@@ -382,7 +382,7 @@ curl -X POST -H "Authorization: Bearer <token>" \
 
 **Endpoint:** `POST /mcp/stream/http`
 
-**Description:** Off by default: answers `404` `PLAIN_MCP_DISABLED` unless `LLM_AGENT_PLAIN_MCP=true`. The agent MCP (`/mcp/agent/stream/http`) is the default external channel. MCP Streamable HTTP. **One JSON-RPC message per HTTP request** — `srv/server.ts` reads the whole body and runs a single `JSON.parse`, so a body holding several objects is a parse error. The transport is stateless (`sessionIdGenerator: undefined`), so each request stands alone. Responses stream back as SSE when the tool emits progress.
+**Description:** Off by default: answers `404` `PLAIN_MCP_DISABLED` unless `LLM_AGENT_PLAIN_MCP=true`. The agent MCP (`/mcp/agent/stream/http`) is the default external channel. MCP Streamable HTTP. **One JSON-RPC message per HTTP request** — `srv/server.ts` reads the whole body and runs a single `JSON.parse`, so a body holding several objects is a parse error. Outside a hub session each request stands alone: a server and a transport of its own (`sessionIdGenerator: undefined`). Inside one (`x-clh-session`), every request runs on the session's own library instance and SAP connection, one after another, so locks, a batch and read envelopes last across the session's requests; the instance closes with the session. The SAP system is named by a destination (`x-sap-destination`); naming it by `x-sap-url` with its credentials needs `LLM_AGENT_DIRECT_SAP_CONNECTION=true`, else the request is refused with 403 `DIRECT_SAP_CONNECTION_DISABLED`. Responses stream back as SSE when the tool emits progress.
 
 **Authentication:** Required
 

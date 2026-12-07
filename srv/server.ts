@@ -151,7 +151,7 @@ import {
   startStorageMeter,
   stopStorageMeter,
 } from './lib/usage/storage-scheduler';
-import { createMCPServerForRequest } from './mcp-manager';
+import { createMCPServerForRequest, sessionMcpHandler } from './mcp-manager';
 import {
   handleChatCompletions,
   handleModels,
@@ -321,17 +321,17 @@ export async function handleStreamHTTP(
     if (await refuseWithoutDestination(req, res, body, establish, named)) {
       return;
     }
-    const result = await createMCPServerForRequest(req, { establish });
+    // Inside a hub session the session's library instance answers, on the
+    // session's connection; otherwise a server for this request alone.
+    const result =
+      (await sessionMcpHandler(req, res, { establish })) ??
+      (await createMCPServerForRequest(req, { establish }));
     cleanup = result.cleanup;
     if (!establish) {
       log.debug('MCP request answered without opening a SAP session', {
         method: isMcpRequestBody(body) ? body.method : 'batch',
       });
     }
-
-    log.debug('MCP server created for request', {
-      connectionType: result.connection.constructor.name,
-    });
 
     // Close transport when response closes
     res.on('close', () => {
