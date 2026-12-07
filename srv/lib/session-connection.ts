@@ -243,6 +243,11 @@ export async function releaseRequestConnection(
 
 /** Stops the held connection and forgets it with its credential. */
 export async function dropSessionConnection(s: LongSession): Promise<void> {
+  // The library instance on this connection goes first: its state belongs to
+  // the ABAP session that ends here (mcp-manager.ts).
+  const instance = s.mcpInstance;
+  s.mcpInstance = undefined;
+  await instance?.close().catch(() => undefined);
   const connection = s.connection;
   if (connection) processConnectionOpened(connection);
   s.connection = undefined;

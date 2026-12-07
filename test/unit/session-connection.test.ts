@@ -79,6 +79,7 @@ jest.mock('../../srv/lib/request-connection', () => ({
 }));
 
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
+import type { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
 import type {
   CredentialBinding,
   LongSession,
@@ -400,6 +401,25 @@ describe('dropSessionConnection', () => {
     expect(s.binding).toBeUndefined();
     expect(s.dumpScope).toBeUndefined();
   });
+});
+
+it('dropping the connection closes the session library instance first', async () => {
+  const s = session();
+  await acquireSessionConnection(s, basic(), res(), 'DEST');
+  const order: string[] = [];
+  mockSafeStop.mockImplementationOnce(async () => {
+    order.push('stop connection');
+  });
+  s.mcpInstance = {
+    connection: s.connection as IAbapConnection,
+    server: {} as Partial<EmbeddableMcpServer> as EmbeddableMcpServer,
+    close: async () => {
+      order.push('close instance');
+    },
+  };
+  await dropSessionConnection(s);
+  expect(order).toEqual(['close instance', 'stop connection']);
+  expect(s.mcpInstance).toBeUndefined();
 });
 
 describe('acquireDirectSessionConnection (a system named by x-sap-url)', () => {

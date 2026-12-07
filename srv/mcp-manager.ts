@@ -8,6 +8,7 @@ import { processConnectionOpened } from './lib/usage/process-resources';
 // Import env setup FIRST to ensure MCP_SKIP_ENV_LOAD is set before submodule imports
 import './env-setup';
 
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AbapConnection, SapConfig } from '@mcp-abap-adt/connection';
 import { validateAuthHeaders } from '@mcp-abap-adt/header-validator';
@@ -557,7 +558,7 @@ export async function sessionMcpHandler(
           req,
           res,
           directSystemKey(sapContext),
-          directCredential(sapContext, caller.id),
+          directCredential(req, sapContext, caller.id),
           () => establishDirectConnection(req, res, sapContext),
         );
   const log = cds.log('mcp-manager');
@@ -570,6 +571,12 @@ export async function sessionMcpHandler(
   ): Promise<void> => {
     const rpc = body as RpcBody;
     if (refusedToolCall(rpc, allowedTool, httpRes)) return;
+    // Watched from the start: a client that leaves while the request waits
+    // in the session's queue must not hold the queue.
+    const answered = new Promise<void>((resolve) => {
+      if (httpRes.closed) resolve();
+      else httpRes.once('close', () => resolve());
+    });
     const ran = await runWithRequestSystem(requestSystemOf(httpReq), () =>
       sessions.run(session, async () => {
         const acquired = await sessionConnection();
@@ -601,9 +608,6 @@ export async function sessionMcpHandler(
         const transport = filteredTransport(allowedTool);
         // The answer is written when the call ends, after handleRequest
         // returns: the transport stays until the response is done.
-        const answered = new Promise<void>((resolve) =>
-          httpRes.once('close', resolve),
-        );
         await server.connect(transport);
         try {
           await transport.handleRequest(httpReq, httpRes, body);
@@ -642,6 +646,7 @@ function directSystemKey(sapContext: SapContext): string {
 
 /** What a request on x-sap-url authenticates with: its login, or the JWT. */
 function directCredential(
+  req: Request,
   sapContext: SapContext,
   hubUserId: string,
 ): CredentialBinding {
@@ -652,7 +657,13 @@ function directCredential(
   if (sapConfig.jwtToken)
     return {
       kind: 'jwt',
-      jwtUser: hubUserId,
+      // The hub's own bearer is the hub user's: a new one renews. Any other
+      // SAP token is its own principal (system-identity-cache.ts), so another
+      // token is another SAP user, refused as a mismatch.
+      jwtUser:
+        sapConfig.jwtToken === bearerToken(req.headers.authorization)
+          ? hubUserId
+          : `token:${createHash('sha256').update(sapConfig.jwtToken).digest('hex')}`,
       jwt: sapConfig.jwtToken,
       ...scope,
     };

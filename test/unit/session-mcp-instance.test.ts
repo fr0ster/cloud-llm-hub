@@ -43,6 +43,7 @@ const mockConnection = (id: number) => ({
 let mockHeld = mockConnection(1);
 let mockGate: Promise<void> | undefined;
 const mockDirectKeys: string[] = [];
+const mockDirectCredentials: unknown[] = [];
 const mockAcquire = jest.fn(async () => {
   await mockGate;
   return { handled: false, connection: mockHeld };
@@ -52,6 +53,7 @@ jest.mock('../../srv/lib/session-connection', () => ({
   acquireSessionConnection: () => mockAcquire(),
   acquireDirectSessionConnection: (...args: unknown[]) => {
     mockDirectKeys.push(String(args[3]));
+    mockDirectCredentials.push(args[4]);
     return mockAcquire();
   },
 }));
@@ -141,6 +143,7 @@ beforeEach(() => {
   mockGate = undefined;
   mockAcquire.mockClear();
   mockDirectKeys.length = 0;
+  mockDirectCredentials.length = 0;
   mockEvents.length = 0;
   mockBuilt = 0;
 });
@@ -285,6 +288,61 @@ describe('one library instance per hub session (plain MCP)', () => {
       JSON.stringify(['onprem', 'http://sap.example', '100']),
       JSON.stringify(['onprem', 'http://sap.example', '100']),
     ]);
+  });
+
+  it('binds a direct SAP JWT to its own principal unless it is the hub bearer', async () => {
+    process.env.LLM_AGENT_DIRECT_SAP_CONNECTION = 'true';
+    const s = openSession();
+    const jwt = (token: string, bearer?: string) => ({
+      'x-sap-url': 'http://sap.example',
+      'x-sap-auth-type': 'jwt',
+      'x-sap-jwt-token': token,
+      ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+    });
+    await post(s.key, 'tools/list', {}, jwt('sap-token-of-another-user'));
+    await post(
+      s.key,
+      'tools/list',
+      {},
+      jwt('hub-bearer-token-of-reader', 'hub-bearer-token-of-reader'),
+    );
+    const users = mockDirectCredentials.map(
+      (c) => z.object({ jwtUser: z.string() }).parse(c).jwtUser,
+    );
+    expect(users[0]).toMatch(/^token:[0-9a-f]{64}$/);
+    expect(users[1]).toBe('reader');
+  });
+
+  it('a client that leaves while queued does not hold the session', async () => {
+    const s = openSession();
+    let release!: () => void;
+    mockGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = post(s.key, 'tools/list');
+    const leaving = new AbortController();
+    const second = fetch(`${base}/mcp`, {
+      method: 'POST',
+      signal: leaving.signal,
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-sap-destination': 'DEV',
+        'x-sap-login': 'DEVELOPER',
+        'x-sap-password': 'test-only',
+        'x-clh-session': s.key,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list' }),
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    leaving.abort();
+    await second;
+    release();
+    await first;
+    const third = toolsAnswer.parse(
+      await (await post(s.key, 'tools/list')).json(),
+    );
+    expect(third.result.tools.length).toBeGreaterThan(0);
   });
 
   it('leaves a request without a live session to the per-request server', async () => {
