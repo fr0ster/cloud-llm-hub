@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-## [12.5.0] - 2026-12-07
+## [12.5.0] - 2026-12-08
 
 ### Added
 
