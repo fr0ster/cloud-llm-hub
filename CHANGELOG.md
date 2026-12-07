@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+## [12.5.0] - 2026-12-08
+
 ### Added
 
 - Hub-wide SAP access restrictions: start-time action allow/deny policy and package, request and table lists apply to plain MCP, agents and scripts without changing the tool corpus. Configure the library's MCP_* settings or LLM_AGENT_RESTRICTIONS_FILE; invalid configuration stops startup.
@@ -13,10 +15,13 @@ All notable changes to this project will be documented in this file. The format 
 ### Changed
 
 - Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.5.7 (lib) and 26.5.6 (script-runs) and adt-clients to 49.1.1.
+- RuntimeRunClass no longer searches for its profiler trace (@mcp-abap-adt/lib 26.5.1): max_trace_attempts, trace_retry_delay_ms and trace_lookup_uris are gone, and with profile the answer carries profiler_id and object_name instead of a trace id. Incompatible with 12.4.0 for callers that pass those arguments or read the trace id: drop the arguments and find the trace with RuntimeListProfilerTraceFiles by the returned object_name.
+- A write that SAP answers with HTTP 406 is no longer resent with corrected headers (@mcp-abap-adt/lib 26.5.1): the 406 is the call's answer, since SAP has usually run the write. A 415, and a 406 to a read, are still resent once. Incompatible with 12.4.0 for callers that relied on the silent resend: after a 406 to a write, check the object's state in SAP before repeating the write.
 - Direct SAP connections are off by default: a plain MCP request that names the SAP system by x-sap-url (with its credentials) instead of a destination is refused with 403 DIRECT_SAP_CONNECTION_DISABLED unless LLM_AGENT_DIRECT_SAP_CONNECTION=true. Incompatible with 12.4.0 for callers that connect by x-sap-url: name a destination, or set the variable.
 - Plain MCP keeps one library instance per hub session: a request with x-clh-session runs on the session's own instance (the system named by a destination, or by x-sap-url with its credentials where allowed) and the session's SAP connection, under the same credential rules as the agent channels, so locks, a batch and read envelopes last across the session's requests. The session's requests run one after another; the instance goes when the session closes or its SAP connection is renewed, never on an idle clock of its own. Requests without a session are served as before, by a server of their own.
 - Table lists (MCP_DENIED_TABLES, MCP_ALLOWED_TABLES) also bound free SQL (@mcp-abap-adt/lib 26.5.5): every table a GetSqlQuery query reads is checked, and a query outside the lists or whose tables cannot be determined is refused before it reaches SAP. Denying GetSqlQuery is no longer needed to bound data reads with a table list.
 - Script runs and resources belong to the hub session and to the SAP system and user they were started with, on every channel and for technical clients too: another session, another SAP login or another destination sees none of them, and the session's close stops its runs and discards its resources. A call without a hub session (x-clh-session) is refused long_session_required. The library's own SessionOpen and SessionClose are not served: the hub session is the long session. Incompatible with 12.4.0 for plain MCP callers that ran RunScript, GetScriptRun or StopScript without a session: open one with POST /v1/session and send its key in x-clh-session.
+- A hub session runs up to 16 scripts at once (@mcp-abap-adt/lib 26.5.1): only executing runs count, a finished run's kept answer counts nothing (before: starting, running and kept runs counted together). A 17th RunScript is refused until a run ends or is stopped.
 - Agent channels run scripts through the library's exporter instead of a library server per call; a script is admitted like the calling worker's direct calls (reads only, within its roles, profile and a checker's read-only ceiling), fixed when the run starts.
 - RunScript, GetScriptRun and the resource tools carry the hub's descriptions: scripts build deterministic pipelines and keep data passed between tools out of the model's context; the executor profile says the same.
 - The session read buffer is unbounded unless LLM_AGENT_READ_BUFFER_MB sets a bound (the library no longer has a default).
@@ -24,6 +29,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Fixed
 
+- A multi-line SQL statement no longer fails on older on-premise releases (SAP_BASIS 751) as longer than 255 characters: every line break goes out as CRLF (@mcp-abap-adt/lib 26.4.0, adt-clients 49.1.0).
 - Keep permitted GetScriptRun and StopScript companions available whenever RunScript is selected.
 - A batch check no longer fails as an unusable verdict when its claims carry batch and item: both are accepted fields of a cited claim and come back on each finding.
 - A tool whose description changed no longer keeps its old cached intent text in tool retrieval; the cached intent applies only to the description it was built from.
