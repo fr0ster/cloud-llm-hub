@@ -24,6 +24,7 @@ import {
 import { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
 import type { ToolArgs, ToolResultLike } from '@mcp-abap-adt/lib/handlers';
 import { requestContextFromHeaders } from '@mcp-abap-adt/lib/request-context';
+import { NO_IDLE_BOUND } from '@mcp-abap-adt/lib/state';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import cds from '@sap/cds';
 import type { Request, Response } from 'express';
@@ -350,9 +351,12 @@ function newMcpServer(p: {
   readBuffer: ReturnType<typeof sessionReadBuffers.scope> | undefined;
   sapContext: SapContext;
   exposition: ReturnType<typeof describeCaller>['exposition'];
+  /** The instance lives as long as its hub session, which owns its end. */
+  sessionOwned?: boolean;
 }): EmbeddableMcpServer {
   const { sapConfig, destination, systemType } = p.sapContext;
   return new EmbeddableMcpServer({
+    ...(p.sessionOwned ? { stateIdleMinutes: NO_IDLE_BOUND } : {}),
     readBuffer: p.readBuffer,
     envelopes: createEnvelopeOwner(),
     partsPerEnvelope: readOptions().partsPerEnvelope,
@@ -603,7 +607,13 @@ export async function sessionMcpHandler(
           return;
         }
         const server = await sessionInstance(session, connection, () =>
-          newMcpServer({ connection, readBuffer, sapContext, exposition }),
+          newMcpServer({
+            connection,
+            readBuffer,
+            sapContext,
+            exposition,
+            sessionOwned: true,
+          }),
         );
         const transport = filteredTransport(allowedTool);
         // The answer is written when the call ends, after handleRequest

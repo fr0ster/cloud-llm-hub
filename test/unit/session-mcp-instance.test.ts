@@ -1,7 +1,10 @@
 import type { AddressInfo } from 'node:net';
+import type { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
+import { NO_IDLE_BOUND } from '@mcp-abap-adt/lib/state';
 import express from 'express';
 import { z } from 'zod';
 import {
+  type CredentialBinding,
   type LongSession,
   LongSessionRegistry,
   setLongSessionsForTest,
@@ -43,7 +46,7 @@ const mockConnection = (id: number) => ({
 let mockHeld = mockConnection(1);
 let mockGate: Promise<void> | undefined;
 const mockDirectKeys: string[] = [];
-const mockDirectCredentials: unknown[] = [];
+const mockDirectCredentials: CredentialBinding[] = [];
 const mockAcquire = jest.fn(async () => {
   await mockGate;
   return { handled: false, connection: mockHeld };
@@ -51,15 +54,24 @@ const mockAcquire = jest.fn(async () => {
 jest.mock('../../srv/lib/session-connection', () => ({
   ...jest.requireActual('../../srv/lib/session-connection'),
   acquireSessionConnection: () => mockAcquire(),
-  acquireDirectSessionConnection: (...args: unknown[]) => {
-    mockDirectKeys.push(String(args[3]));
-    mockDirectCredentials.push(args[4]);
+  acquireDirectSessionConnection: (
+    _session: LongSession,
+    _req: express.Request,
+    _res: express.Response,
+    key: string,
+    credential: CredentialBinding,
+  ) => {
+    mockDirectKeys.push(key);
+    mockDirectCredentials.push(credential);
     return mockAcquire();
   },
 }));
 
 // Every library instance built, and what was asked of it.
 const mockEvents: string[] = [];
+const mockIdleBounds: Array<
+  ConstructorParameters<typeof EmbeddableMcpServer>[0]['stateIdleMinutes']
+> = [];
 let mockBuilt = 0;
 jest.mock('@mcp-abap-adt/lib/embeddable', () => {
   const actual = jest.requireActual<
@@ -72,6 +84,7 @@ jest.mock('@mcp-abap-adt/lib/embeddable', () => {
       readonly serial: number;
       constructor(options: ConstructorParameters<typeof Actual>[0]) {
         super(options);
+        mockIdleBounds.push(options.stateIdleMinutes);
         mockBuilt += 1;
         this.serial = mockBuilt;
         mockEvents.push(`build ${this.serial}`);
@@ -145,6 +158,7 @@ beforeEach(() => {
   mockDirectKeys.length = 0;
   mockDirectCredentials.length = 0;
   mockEvents.length = 0;
+  mockIdleBounds.length = 0;
   mockBuilt = 0;
 });
 afterEach(() => {
@@ -194,6 +208,12 @@ describe('one library instance per hub session (plain MCP)', () => {
     );
     expect(mockEvents).toEqual(['build 1']);
     expect(s.mcpInstance?.connection).toBe(mockHeld);
+  });
+
+  it('keeps library state until the hub session ends, not on an idle clock', async () => {
+    const s = openSession();
+    await post(s.key, 'tools/list');
+    expect(mockIdleBounds).toEqual([NO_IDLE_BOUND]);
   });
 
   it('gives each session an instance of its own', async () => {
