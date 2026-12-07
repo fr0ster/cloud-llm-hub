@@ -33,6 +33,7 @@ import {
   type DestinationResolution,
   resolveDestinationSapConfig,
 } from './connections/destinationResolver';
+import { accessPolicy, assertAccessAllowed } from './lib/access-restrictions';
 import { isReadEnvelopeCall } from './lib/additional-read-handlers';
 import { AgentReadServer } from './lib/agent-read-server';
 import { logErrorSafely } from './lib/errorUtils';
@@ -448,6 +449,8 @@ export async function createMCPServerForRequest(
         logger: loggerAdapter,
         systemType,
         handlersRegistry: policyHandlerRegistry(exposition),
+        accessChecks: accessPolicy().accessChecks,
+        abapGitRestrictions: accessPolicy().abapGitRestrictions,
         systemContextResolver: requestSystemContextResolver,
         systemContextRules: requestSystemContextRules,
         // A transport belongs to one HTTP request; the hub owns session teardown.
@@ -509,6 +512,7 @@ export async function createMCPServerForRequest(
       const policyMap = buildRawToolExpositionMap();
       const allowedTool = (name: string) => {
         assertToolAllowed(name, policyMap.get(name), exposition);
+        assertAccessAllowed(name);
       };
       // Filter the protocol result at the hub boundary; calls are checked below
       // before dispatch, including names omitted from tools/list.

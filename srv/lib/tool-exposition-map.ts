@@ -110,8 +110,10 @@ export function buildToolExpositionMap(
 }
 
 /** The raw MCP server also provides the admission required by abapGit. */
-export function buildRawToolExpositionMap(): Map<string, ExpositionLevel> {
-  const map = buildToolExpositionMap();
+export function buildRawToolExpositionMap(
+  cloudLocalExpositions: Record<string, string> = {},
+): Map<string, ExpositionLevel> {
+  const map = buildToolExpositionMap(cloudLocalExpositions);
   for (const { toolDefinition } of abapGitReadEntries()) {
     map.set(toolDefinition.name, 'readonly');
   }

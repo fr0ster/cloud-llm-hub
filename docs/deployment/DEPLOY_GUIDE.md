@@ -291,3 +291,30 @@ List that same destination name in the desired comma-separated role variables: `
 `LLM_AGENT_MCP_SELECTION` accepts comma-separated `DEST=direct|rag|auto` entries. Empty means `auto` for every destination. Direct mode always includes connected tools permitted for the worker role and profile policy. RAG mode embeds tool names and descriptions into a separate runtime memory index and selects relevant tools alongside corpus results. Refresh replaces only that destination's index entries.
 
 `LLM_AGENT_MCP_DIRECT_MAX` is a positive integer (default `12`); invalid values warn and use the default. Auto uses direct mode at or below this tool count and RAG above it. RAG requires the hub embedder. For example, set `LLM_AGENT_EXECUTOR_MCP=DOCS_MCP` and `LLM_AGENT_MCP_SELECTION=DOCS_MCP=auto`. Role destination lists still control access.
+
+## SAP access restrictions
+
+The hub applies a single start-time policy across plain MCP, agent MCP, and scripts, for all users and destinations. It narrows the tools granted by roles and SAP authorization; it never adds permissions. Without settings, nothing is restricted.
+
+| Environment variable | YAML key under `restrictions:` | Launch flag |
+|---|---|---|
+| `MCP_ALLOW_ACTIONS` | `allow-actions` | `--allow-actions` |
+| `MCP_DEFAULT_ACTION` | `default-action` | `--default-action` |
+| `MCP_DENY_ACTIONS` | `deny-actions` | `--deny-actions` |
+| `MCP_ALLOWED_PACKAGES` | `allowed-packages` | `--allowed-packages` |
+| `MCP_ALLOWED_REQUESTS` | `allowed-requests` | `--allowed-requests` |
+| `MCP_DENIED_TABLES` | `denied-tables` | `--denied-tables` |
+| `MCP_ALLOWED_TABLES` | `allowed-tables` | `--allowed-tables` |
+
+Set `LLM_AGENT_RESTRICTIONS_FILE` to an optional YAML file containing the library's restriction rows. For example:
+
+```yaml
+restrictions:
+  deny-actions: [Delete*, GetSqlQuery]
+  allowed-packages: ['$TMP', 'ZTEAM/**']
+  allowed-tables: [T000]
+```
+
+List entries are comma-separated in environment variables and launch flags. YAML accepts sequences or strings. Exact allowed actions take precedence over matching denials; an allowlist implies a deny default unless `default-action: allow` is stated. Precedence is file < environment < launch parameter, independently for each row. The hub passes through launch flags only when its launcher accepts them; `npm start` uses `cds-serve`, which rejects unknown flags. Use the file or environment with `npm start` and on Cloud Foundry (via `.mtaext` or `cf set-env`). The file must exist in the deployed application's filesystem. Restart to apply changes. Invalid settings, a missing configured file, or both table lists stop startup; the start log reports restrictions and unmatched deny entries.
+
+Package and request checks apply only to names supplied in the call: reads are not package-checked, and an object named without its package is not resolved to a package. Table checks apply to the named table, not SQL text; **deny `GetSqlQuery` (for example `MCP_DENY_ACTIONS=GetSqlQuery`) whenever using a table list** to bound data reads. An allowed package or request list refuses abapGit link and pull (`abapgit_import_not_allowed`). SAP authorization remains the boundary. Non-SAP hub tools and external MCP tools are unaffected. See the library's [Access restrictions](https://github.com/fr0ster/mcp-abap-adt/blob/main/docs/user-guide/ACCESS_RESTRICTIONS.md) for matching, syntax, and limitations.

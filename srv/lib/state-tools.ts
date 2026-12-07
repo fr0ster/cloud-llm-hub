@@ -37,6 +37,10 @@ import { return_error } from '@mcp-abap-adt/lib/utils';
 import { z } from 'zod';
 import type { ToolDocInput } from '../agent-manager';
 import { freshConnectionOf } from '../connections/fresh-connections';
+import {
+  allowedToolNames,
+  restrictionExporterOptions,
+} from './access-restrictions';
 import { loggerAdapter } from './logger';
 import type { LongSession } from './long-session';
 import {
@@ -135,6 +139,7 @@ export interface StateCall {
  */
 export function bindingExporterOptions(): HandlerExporterOptions {
   return {
+    ...restrictionExporterOptions(),
     systemContextResolver: requestSystemContextResolver,
     systemContextRules: requestSystemContextRules,
     includeReadOnly: true,
@@ -160,6 +165,10 @@ export async function callStateTool(
   args: ToolArgs,
   call: StateCall,
 ): Promise<ToolResultLike> {
+  if (!allowedToolNames().has(name))
+    return refused(
+      `Tool "${name}" was not executed: access restrictions do not allow it.`,
+    );
   if (!call.session)
     return refused(
       'long_session_required: open a session (x-clh-session) first; nothing was sent.',
