@@ -4,7 +4,11 @@ import {
   TextOnlyEmbedding,
 } from '@mcp-abap-adt/llm-agent';
 import { parseToolGate, parseToolGateTimeoutMs } from '../../srv/agent-config';
-import { ExpositionFilteringRag } from '../../srv/agent-manager';
+import {
+  ExpositionFilteringRag,
+  getSharedCorpusDocs,
+} from '../../srv/agent-manager';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
 import {
   runWithSessionId,
@@ -102,6 +106,9 @@ const trustedRows = [
     'ExecuteReadEnvelope',
     'DiscardReadEnvelope',
     'ListReadEnvelopes',
+    ...getSharedCorpusDocs()
+      .filter((doc) => stateToolNames().has(doc.name))
+      .map((doc) => doc.name),
   ].map((name) =>
     expect.objectContaining({
       metadata: {

@@ -1,4 +1,5 @@
 import type { IToolRetriever, RagResult } from '@mcp-abap-adt/llm-agent';
+import { stateToolNames } from './state-tool-names';
 import type { SharedCorpusDoc } from './tool-corpus';
 import { collectionFor } from './tool-corpus';
 import { toolObjects } from './tool-objects';
@@ -13,13 +14,13 @@ const readEnvelopeCompanions = new Set([
 ]);
 
 const sourcePartCompanions = new Set(['GetSourcePart', 'GetObjectOutline']);
-const scriptRunCompanions = new Set(['GetScriptRun', 'StopScript']);
 
 function companionNames(names: Set<string>, needsEnvelope: boolean) {
   return new Set([
+    // Selection is shared across workers; keep session state tools whenever allowed.
+    ...stateToolNames(),
     ...(needsEnvelope ? readEnvelopeCompanions : []),
     ...(names.has('UpdateSourcePart') ? sourcePartCompanions : []),
-    ...(names.has('RunScript') ? scriptRunCompanions : []),
   ]);
 }
 
@@ -30,7 +31,10 @@ export function withToolCompanions(retriever: IToolRetriever): IToolRetriever {
     async retrieve(request, options) {
       const result = await retriever.retrieve(request, options);
       if (!result.ok) return result;
-      const names = new Set(result.value.names);
+      const allowed = new Set(request.candidates.map(({ name }) => name));
+      const names = new Set(
+        result.value.names.filter((name) => allowed.has(name)),
+      );
       const needsEnvelope = request.candidates.some(({ name, inputSchema }) => {
         const properties = inputSchema.properties;
         return (
@@ -46,7 +50,6 @@ export function withToolCompanions(retriever: IToolRetriever): IToolRetriever {
         request.candidates.some(({ name }) => name === 'session_history_read')
       )
         companions.add('session_history_read');
-      if (!companions.size) return result;
       for (const { name } of request.candidates) {
         if (companions.has(name)) names.add(name);
       }

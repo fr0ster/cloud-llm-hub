@@ -144,6 +144,24 @@ test('the analyst seed answers the brief and cites session evidence in its repor
     expect(analyst?.text).toContain(instruction);
 });
 
+test('the executor seed guides script-first workflows and resource handoffs', async () => {
+  const executor = (await loadAgentProfileSeeds()).find(
+    ({ id }) => id === 'executor',
+  );
+  for (const instruction of [
+    'Carry out a step through a script by default when it needs more than one tool call or data must be reduced.',
+    'A single call whose full result the answer needs gains nothing from a script.',
+    'Before writing a script, use ListResources (kind script) to find a kept one; reuse it with RunScript script_uri and pass its values in args.',
+    'Keep every script you write with WriteResource (kind script) and run it from there.',
+    'Compose scripts into a flow: the output of one is the input of the next.',
+    'Pass data between scripts and steps with WriteResource (kind transfer, or checkpoint for results worth keeping); hand over the URI, never the text.',
+    'Read run results with GetScriptRun; mcp.call resolves to { content, isError? }, so parse the text of content (JSON or TSV) before reading fields.',
+    'Bring data into your context only when forming the answer: read the final script result or resource then and return only what the answer needs (references and summaries), never whole sources or full lists.',
+    'Discard transfer resources with DiscardResource when no longer needed.',
+  ])
+    expect(executor?.text).toContain(instruction);
+});
+
 test.each([
   ['name: analyst\nname: analyst', 'duplicate YAML key'],
   ['name: analyst\nceiling: all', 'unsupported key'],

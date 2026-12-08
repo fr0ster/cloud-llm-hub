@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Changed
+
+- The executor always has the permitted script and resource tools, independently of retrieval relevance.
+- The executor defaults to working through scripts, reuses saved scripts and passes intermediate data through session resources instead of the model context.
+
 ### Fixed
 
 - A model that refuses a sampling parameter through SAP AI Core orchestration no longer stops the agent (@mcp-abap-adt/sap-aicore-llm 31.3.2): newer models such as gpt-6.1 and reasoning gpt-5.x answer a temperature other than 1, or a top_p, with HTTP 400; the orchestration provider now drops that parameter for the model and retries, as the foundation provider already did. LLM_AGENT_TEMPERATURE=off is no longer needed for them.

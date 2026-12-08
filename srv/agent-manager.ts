@@ -283,6 +283,7 @@ import {
   getRequestHistory,
   getRequestSessionId,
   getRequestUserId,
+  hasProfileToolScope,
   isReadOnlyTools,
   isToolGateBypassed,
   profileToolAllowed,
@@ -824,7 +825,12 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
     const filtered = result.value.filter(isAllowed);
     if (gateEnabled && decision.needsAbapSystem === false) {
       log.info('tool gate closed', { reason: 'classifier' });
-      return { ok: true as const, value: [] };
+      // A worker may only be passing or reading session resources in this step.
+      // Keep its permitted state tools even when SAP relevance closes the gate.
+      return {
+        ok: true as const,
+        value: hasProfileToolScope() ? capPerCollection([]) : [],
+      };
     }
 
     if (filtered.length < result.value.length) {

@@ -1,5 +1,6 @@
 import { ExpositionFilteringRag } from '../../srv/agent-manager';
 import { MemoryRunRecordStore } from '../../srv/lib/run-record-store';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 import { assertToolAllowed } from '../../srv/lib/tool-authorization';
 import {
   runWithReadOnlyTools,
@@ -84,7 +85,7 @@ it('checker offered tools exclude writes even with developer permissions', async
     }),
   );
   const ids = result.ok ? result.value.map((r) => r.metadata.id) : [];
-  // Read-only checker receives the reader seeds and their read envelope companions.
+  // Read-only checker receives the reader seeds, read envelope companions and state tools.
   expect(ids).toEqual(
     expect.arrayContaining([
       'tool:GetClass',
@@ -95,9 +96,10 @@ it('checker offered tools exclude writes even with developer permissions', async
       'tool:ExecuteReadEnvelope',
       'tool:DiscardReadEnvelope',
       'tool:ListReadEnvelopes',
+      ...[...stateToolNames()].map((name) => `tool:${name}`),
     ]),
   );
-  expect(ids).toHaveLength(8);
+  expect(ids).toHaveLength(8 + stateToolNames().size);
   expect(ids).not.toContain('tool:CreateClass');
   expect(
     ids.filter((id) => /^tool:(Create|Update|Delete|Activate)/.test(id ?? '')),

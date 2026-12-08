@@ -4,6 +4,7 @@ import {
   TextOnlyEmbedding,
 } from '@mcp-abap-adt/llm-agent';
 import { ExpositionFilteringRag } from '../../srv/agent-manager';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 
 type Row = Omit<RagResult, 'text'>;
 const embedding = new TextOnlyEmbedding('test');
@@ -173,7 +174,11 @@ describe('ExpositionFilteringRag — skill K cap (LLM_AGENT_SKILL_RAG_K, default
     const ids = res.value.map((r) => r.metadata.id);
     expect(count(ids, 'skill:')).toBe(3);
     // Both fixture tools are `high`; an unknown caller gets reader level.
-    expect(count(ids, 'tool:')).toBe(0);
+    expect(
+      ids
+        .filter((id) => typeof id === 'string' && id.startsWith('tool:'))
+        .sort(),
+    ).toEqual([...stateToolNames()].map((name) => `tool:${name}`).sort());
   });
 
   it('recovers a tool ranked below k*3 when many skills outrank it', async () => {

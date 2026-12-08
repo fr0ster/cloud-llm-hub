@@ -4,6 +4,7 @@ import {
   TextOnlyEmbedding,
 } from '@mcp-abap-adt/llm-agent';
 import { ExpositionFilteringRag } from '../../srv/agent-manager';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 import {
   type ToolQueryAnalysis,
   ToolQueryAnalyzer,
@@ -16,7 +17,8 @@ const readTools = [
   'tool:ExecuteReadEnvelope',
   'tool:DiscardReadEnvelope',
   'tool:ListReadEnvelopes',
-];
+  ...[...stateToolNames()].map((name) => `tool:${name}`),
+].sort();
 
 function searchWithAnalyzer(analyzer: ToolQueryAnalyzer) {
   const analyze = jest.spyOn(analyzer, 'analyze');
@@ -136,7 +138,7 @@ it.each([
       for (const text of texts) {
         const ids = await search(text);
         if (text === 'read request') {
-          expect(ids).toEqual(readTools);
+          expect(ids.sort()).toEqual(readTools);
         } else {
           expect(ids).toEqual(
             expect.arrayContaining([
@@ -170,7 +172,9 @@ it.each([true, false])(
         ['later', !needsAbapSystem],
         ['later', !needsAbapSystem],
       ] as const) {
-        expect(await search(text)).toEqual(needsSystem ? readTools : []);
+        expect((await search(text)).sort()).toEqual(
+          needsSystem ? readTools : [],
+        );
       }
     });
     expect(analyze).toHaveBeenCalledTimes(3);
@@ -192,6 +196,6 @@ it('offers SAP readers after a documentation-only step in the same request', asy
   }));
   await runWithSessionId('adaptive-run', async () => {
     expect(await search(documents)).toEqual([]);
-    expect(await search(sapInspection)).toEqual(readTools);
+    expect((await search(sapInspection)).sort()).toEqual(readTools);
   });
 });

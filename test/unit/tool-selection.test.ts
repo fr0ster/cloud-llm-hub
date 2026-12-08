@@ -9,6 +9,11 @@ import {
   ExpositionFilteringRag,
   getSharedCorpusDocs,
 } from '../../srv/agent-manager';
+import {
+  loadAccessRestrictions,
+  resetAccessPolicyForTest,
+} from '../../srv/lib/access-restrictions';
+import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
 import { collectionFor, type SharedCorpusDoc } from '../../srv/lib/tool-corpus';
 import { toolDefinitionAnnotations } from '../../srv/lib/tool-definition-effects';
 import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
@@ -16,6 +21,7 @@ import {
   selectStepTools,
   withToolCompanions,
 } from '../../srv/lib/tool-selection';
+import { runWithProfileTools } from '../../srv/request-session';
 
 const envelopeNames = [
   'CreateReadEnvelope',
@@ -23,6 +29,17 @@ const envelopeNames = [
   'DiscardReadEnvelope',
   'ListReadEnvelopes',
 ];
+
+const stateNames = [
+  'RunScript',
+  'GetScriptRun',
+  'StopScript',
+  'WriteResource',
+  'ReadResource',
+  'ListResources',
+  'DiscardResource',
+];
+const stateIds = stateNames.map((name) => `tool:${name}`);
 
 it.each(['step-kind', 'per-collection'] as const)(
   'expands an envelope-capable selection without score filtering or duplication (%s)',
@@ -50,6 +67,7 @@ it.each(['step-kind', 'per-collection'] as const)(
     const expected = [
       'GetClass',
       ...envelopeNames.filter((name) => name !== 'DiscardReadEnvelope'),
+      ...stateNames,
     ]
       .map((name) => `tool:${name}`)
       .sort();
@@ -57,8 +75,10 @@ it.each(['step-kind', 'per-collection'] as const)(
     expect(select(['GetClass', 'ExecuteReadEnvelope']).sort()).toEqual(
       expected,
     );
-    expect(select(['GetDumpSection'])).toEqual(['tool:GetDumpSection']);
-    expect(select([])).toEqual([]);
+    expect(select(['GetDumpSection']).sort()).toEqual(
+      ['tool:GetDumpSection', ...stateIds].sort(),
+    );
+    expect(select([]).sort()).toEqual([...stateIds].sort());
   },
 );
 
@@ -120,20 +140,21 @@ it.each(['step-kind', 'per-collection'] as const)(
       )
         .map((row) => row.metadata.id)
         .sort();
-    expect(select(true)).toEqual([
-      'tool:GetObjectOutline',
-      'tool:GetSourcePart',
-      'tool:UpdateSourcePart',
-    ]);
-    expect(select(true, ['GetSourcePart'])).toEqual([
-      'tool:GetObjectOutline',
-      'tool:UpdateSourcePart',
-    ]);
-    expect(select(true, ['GetObjectOutline'])).toEqual([
-      'tool:GetSourcePart',
-      'tool:UpdateSourcePart',
-    ]);
-    expect(select(false)).toEqual(['tool:GetSourcePart']);
+    expect(select(true)).toEqual(
+      [
+        'tool:GetObjectOutline',
+        'tool:GetSourcePart',
+        'tool:UpdateSourcePart',
+        ...stateIds,
+      ].sort(),
+    );
+    expect(select(true, ['GetSourcePart'])).toEqual(
+      ['tool:GetObjectOutline', 'tool:UpdateSourcePart', ...stateIds].sort(),
+    );
+    expect(select(true, ['GetObjectOutline'])).toEqual(
+      ['tool:GetSourcePart', 'tool:UpdateSourcePart', ...stateIds].sort(),
+    );
+    expect(select(false)).toEqual(['tool:GetSourcePart', ...stateIds].sort());
     expect(select(true, ['UpdateSourcePart'])).not.toContain(
       'tool:GetObjectOutline',
     );
@@ -183,72 +204,182 @@ it('adds source-part companions to LLM retrieval only when selected and permitte
 });
 
 it.each(['step-kind', 'per-collection'] as const)(
-  'keeps permitted script lifecycle tools with RunScript (%s)',
+  'always includes permitted script and resource tools (%s)',
   (strategy) => {
     const docs = getSharedCorpusDocs();
-    const row = {
-      text: 'RunScript',
-      score: 1,
-      metadata: { id: 'tool:RunScript', readOnlyHint: true },
-    };
-    const select = (denied: string[] = []) =>
-      selectStepTools(
-        [row],
-        docs,
-        false,
-        false,
-        (row) => !denied.includes(String(row.metadata.id)),
-        1,
-        1,
-        strategy,
-      ).map((row) => row.metadata.id);
-    expect(select()).toEqual(
-      expect.arrayContaining([
-        'tool:RunScript',
-        'tool:GetScriptRun',
-        'tool:StopScript',
-      ]),
-    );
-    expect(select(['tool:StopScript'])).toEqual([
-      'tool:RunScript',
-      'tool:GetScriptRun',
-    ]);
-    expect(select(['tool:RunScript'])).toEqual([]);
+    const rows = [
+      {
+        text: 'RunScript',
+        score: 1,
+        metadata: { id: 'tool:RunScript', readOnlyHint: true },
+      },
+    ];
+    for (const hits of [[], rows]) {
+      for (const writes of [false, true, undefined]) {
+        for (const grantsWriteLevel of [false, true]) {
+          const select = (denied: string[] = []) =>
+            selectStepTools(
+              hits,
+              docs,
+              writes,
+              grantsWriteLevel,
+              (row) => !denied.includes(String(row.metadata.id)),
+              1,
+              1,
+              strategy,
+            )
+              .map((row) => row.metadata.id)
+              .sort();
+          expect(select()).toEqual([...stateIds].sort());
+          for (const id of stateIds) {
+            expect(select([id])).toEqual(
+              stateIds.filter((other) => other !== id).sort(),
+            );
+          }
+          expect(select(stateIds)).toEqual([]);
+        }
+      }
+    }
   },
 );
 
-it('adds only available script companions to LLM retrieval', async () => {
+it('always adds only available script and resource candidates to LLM retrieval', async () => {
   const retriever = withToolCompanions({
     name: 'llm',
     async retrieve(request) {
-      return { ok: true, value: { names: request.text.split(',') } };
+      return {
+        ok: true,
+        value: { names: request.text ? request.text.split(',') : [] },
+      };
     },
   });
-  const candidates = ['RunScript', 'GetScriptRun', 'StopScript'].map(
-    (name) => ({
-      name,
-      description: name,
-      inputSchema: { properties: {} },
-    }),
-  );
-  expect(
-    await retriever.retrieve({ text: 'RunScript,GetScriptRun', candidates }),
-  ).toMatchObject({
-    value: { names: ['RunScript', 'GetScriptRun', 'StopScript'] },
-  });
+  const candidates = ['GetClass', ...stateNames].map((name) => ({
+    name,
+    description: name,
+    inputSchema: { properties: {} },
+  }));
+  for (const text of ['', 'GetClass', 'GetClass,RunScript,GetScriptRun']) {
+    const result = await retriever.retrieve({ text, candidates });
+    if (!result.ok) throw result.error;
+    expect([...result.value.names].sort()).toEqual(
+      [...stateNames, ...(text ? ['GetClass'] : [])].sort(),
+    );
+  }
+  for (const denied of stateNames) {
+    const result = await retriever.retrieve({
+      text: `GetClass,${denied}`,
+      candidates: candidates.filter(({ name }) => name !== denied),
+    });
+    if (!result.ok) throw result.error;
+    expect([...result.value.names].sort()).toEqual(
+      ['GetClass', ...stateNames.filter((name) => name !== denied)].sort(),
+    );
+  }
   expect(
     await retriever.retrieve({
-      text: 'RunScript',
-      candidates: candidates.slice(0, 2),
+      text: 'GetClass',
+      candidates: candidates.slice(0, 1),
     }),
-  ).toMatchObject({
-    value: { names: ['RunScript', 'GetScriptRun'] },
+  ).toEqual({
+    ok: true,
+    value: { names: ['GetClass'] },
   });
-  expect(
-    await retriever.retrieve({ text: 'GetScriptRun', candidates }),
-  ).toMatchObject({
-    value: { names: ['GetScriptRun'] },
+});
+
+it('keeps always-on state tools subject to production RAG profile and exposition filters', async () => {
+  const rag = new ExpositionFilteringRag(new InMemoryRag());
+  const embedding = new TextOnlyEmbedding('unrelated');
+  const select = async (allowed: string[], exposition: string[]) =>
+    runWithProfileTools(new AgentToolPermissions(allowed), async () => {
+      const result = await rag.query(embedding, 5, {
+        ragFilter: { exposition },
+      });
+      if (!result.ok) throw result.error;
+      return result.value.map((row) => row.metadata.id).sort();
+    });
+  expect(await select(stateNames, ['readonly'])).toEqual([...stateIds].sort());
+  for (const denied of stateNames) {
+    expect(
+      await select(
+        stateNames.filter((name) => name !== denied),
+        ['readonly'],
+      ),
+    ).toEqual(stateIds.filter((id) => id !== `tool:${denied}`).sort());
+  }
+  expect(await select(stateNames, ['high'])).toEqual([]);
+  expect(await select([], ['readonly'])).toEqual([]);
+});
+
+it('keeps always-on state tools subject to production access restrictions', async () => {
+  const rag = new ExpositionFilteringRag(new InMemoryRag());
+  const embedding = new TextOnlyEmbedding('unrelated');
+  const select = async () => {
+    const result = await rag.query(embedding, 5, {
+      ragFilter: { exposition: ['readonly'] },
+    });
+    if (!result.ok) throw result.error;
+    return result.value.map((row) => row.metadata.id).sort();
+  };
+  try {
+    resetAccessPolicyForTest(loadAccessRestrictions({}, []));
+    expect(await select()).toEqual([...stateIds].sort());
+    resetAccessPolicyForTest(
+      loadAccessRestrictions({ MCP_DENY_ACTIONS: stateNames.join(',') }, []),
+    );
+    expect(await select()).toEqual([]);
+  } finally {
+    resetAccessPolicyForTest();
+  }
+});
+
+it('keeps permitted state tools for a profile even when the SAP relevance gate closes', async () => {
+  const analyzer = new ToolQueryAnalyzer({
+    chat: jest.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        content: JSON.stringify({
+          translation: 'Reuse a resource',
+          needsAbapSystem: false,
+          writes: false,
+        }),
+      },
+    }),
+    streamChat: jest.fn(),
   });
+  const inner = new InMemoryRag();
+  await inner.writer().upsertRaw('tool:GetClass', 'Reuse a resource', {
+    exposition: 'readonly',
+    readOnlyHint: true,
+  });
+  const rag = new ExpositionFilteringRag(
+    inner,
+    undefined,
+    undefined,
+    undefined,
+    analyzer,
+    undefined,
+    'classifier',
+    'smart',
+  );
+  const select = async (allowed: string[]) =>
+    runWithProfileTools(new AgentToolPermissions(allowed), async () => {
+      const result = await rag.query(
+        new TextOnlyEmbedding('Reuse a resource'),
+        5,
+        {
+          ragFilter: { exposition: ['readonly'] },
+        },
+      );
+      if (!result.ok) throw result.error;
+      return result.value.map((row) => row.metadata.id).sort();
+    });
+  expect(await select(['GetClass', ...stateNames])).toEqual(
+    [...stateIds].sort(),
+  );
+  expect(await select(['GetClass', 'ReadResource'])).toEqual([
+    'tool:ReadResource',
+  ]);
+  expect(await select(['GetClass'])).toEqual([]);
 });
 
 it('defaults to step-kind with five reader seeds and two writer seeds', () => {
