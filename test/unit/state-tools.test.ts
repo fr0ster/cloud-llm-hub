@@ -9,6 +9,7 @@ jest.mock('../../srv/lib/request-system-context', (): object => ({
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
 import type { ToolResultLike } from '@mcp-abap-adt/lib/handlers';
 import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
+import { z } from 'zod';
 import { registerFreshConnection } from '../../srv/connections/fresh-connections';
 import { loggerAdapter } from '../../srv/lib/logger';
 import {
@@ -104,7 +105,7 @@ afterAll((): void => {
   killScriptRuns();
 });
 
-test('the hub lists the seven stateful tools with its own texts', (): void => {
+test('the hub lists the eight stateful tools with its own texts', (): void => {
   const docs = stateToolDocs();
   expect(docs.map((doc) => doc.name).sort()).toEqual([
     'DiscardResource',
@@ -114,11 +115,21 @@ test('the hub lists the seven stateful tools with its own texts', (): void => {
     'RunScript',
     'StopScript',
     'WriteResource',
+    'WriteScript',
   ]);
   const runScript = docs.find((doc) => doc.name === 'RunScript');
   expect(runScript?.description).toContain('deterministic pipeline');
   expect(runScript?.description).toContain('script_uri');
   expect(runScript?.description).toContain('args');
+  expect(runScript?.description).toContain('WriteScript');
+  const writeScript = docs.find((doc) => doc.name === 'WriteScript');
+  expect(writeScript?.description).toContain(
+    'script resource ends with this session',
+  );
+  expect(writeScript?.inputSchema).toMatchObject({
+    properties: { script: { type: 'string' } },
+    required: ['script'],
+  });
 });
 
 test('a binding’s scripts reach the abapGit tools', (): void => {
@@ -131,16 +142,17 @@ test('a binding’s scripts reach the abapGit tools', (): void => {
   );
 });
 
-test('no hub session, no state: refused, nothing sent', async (): Promise<void> => {
-  const result = await call(
-    'WriteResource',
-    { text: 'x' },
-    undefined,
-    connectionFor('alice'),
-  );
-  expect(result.isError).toBe(true);
-  expect(text(result)).toContain('long_session_required');
-});
+test.each([
+  ['WriteResource', { text: 'x' }],
+  ['WriteScript', { script: 'return 1;' }],
+] as const)(
+  'no hub session, no %s: refused, nothing sent',
+  async (name, args): Promise<void> => {
+    const result = await call(name, args, undefined, connectionFor('alice'));
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('long_session_required');
+  },
+);
 
 test('an unidentified SAP connection gets no binding', async (): Promise<void> => {
   const session = open(registry(), 'alice');
@@ -179,6 +191,42 @@ test('a resource is its hub session’s and its SAP principal’s alone', async 
   // Nor another SAP login in the same hub session.
   const bob = await call('ReadResource', { uri }, first, connectionFor('bob'));
   expect(text(bob)).not.toContain('graph');
+});
+
+test('WriteScript returns a session script resource reference that ReadResource can retrieve', async (): Promise<void> => {
+  const sessions = registry();
+  const session = open(sessions, 'alice');
+  const alice = connectionFor('alice');
+  const script = 'return args.value;';
+  try {
+    const result = await call('WriteScript', { script }, session, alice);
+    expect(result.isError).not.toBe(true);
+    const reference = z
+      .object({
+        uri: z.string(),
+        kind: z.literal('script'),
+        scope: z.literal('session'),
+        mime_type: z.literal('text/javascript'),
+        bytes: z.number(),
+      })
+      .parse(JSON.parse(text(result)));
+    expect(reference).toEqual({
+      uri: expect.stringMatching(/^mcp-abap:\/\/resource\/[0-9a-f]{32}$/),
+      kind: 'script',
+      scope: 'session',
+      mime_type: 'text/javascript',
+      bytes: Buffer.byteLength(script),
+    });
+    const saved = await call(
+      'ReadResource',
+      { uri: reference.uri },
+      session,
+      alice,
+    );
+    expect(JSON.parse(text(saved))).toEqual({ ...reference, text: script });
+  } finally {
+    await sessions.close(session.userId, session.key, 'explicit');
+  }
 });
 
 test('the hub session’s close ends its library sessions', async (): Promise<void> => {
@@ -232,7 +280,12 @@ test('a run keeps the policy in force at its start', (): void => {
     'no caller policy is in force',
   );
   // The session's resources are every script's, under any policy.
-  for (const name of ['WriteResource', 'ReadResource', 'ListResources'])
+  for (const name of [
+    'WriteResource',
+    'WriteScript',
+    'ReadResource',
+    'ListResources',
+  ])
     expect(admitted(reads, name, false)).toBe('allowed');
 });
 

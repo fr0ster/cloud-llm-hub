@@ -96,10 +96,10 @@ it('checker offered tools exclude writes even with developer permissions', async
       'tool:ExecuteReadEnvelope',
       'tool:DiscardReadEnvelope',
       'tool:ListReadEnvelopes',
-      ...[...stateToolNames()].map((name) => `tool:${name}`),
+      ...[...stateToolNames(), 'FindTools'].map((name) => `tool:${name}`),
     ]),
   );
-  expect(ids).toHaveLength(8 + stateToolNames().size);
+  expect(ids).toHaveLength(9 + stateToolNames().size);
   expect(ids).not.toContain('tool:CreateClass');
   expect(
     ids.filter((id) => /^tool:(Create|Update|Delete|Activate)/.test(id ?? '')),

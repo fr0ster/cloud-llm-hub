@@ -16,6 +16,7 @@ import {
 } from '../../srv/agent-manager';
 import type { Providers } from '../../srv/lib/providers';
 import { createRagStoreFactory } from '../../srv/lib/rag-store-factory';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 import {
   corpusByRole,
   type SharedCorpusDoc,
@@ -246,10 +247,11 @@ test('a Qdrant tool-search outage marks health DOWN and recovers only after a su
     await assertToolSearchHealthy();
     expect(query).toHaveBeenCalledTimes(3);
     expect(toolSearchFailure()).toBeUndefined();
-    expect(await rag.query(new TextOnlyEmbedding('read'), 5)).toEqual({
-      ok: true,
-      value: [],
-    });
+    const recovered = await rag.query(new TextOnlyEmbedding('read'), 5);
+    if (!recovered.ok) throw recovered.error;
+    expect(recovered.value.map((row) => row.metadata.id).sort()).toEqual(
+      [...stateToolNames(), 'FindTools'].map((name) => `tool:${name}`).sort(),
+    );
     // An empty ordinary collection remains a successful, empty search.
     expect(
       await stores

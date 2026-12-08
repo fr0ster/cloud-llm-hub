@@ -71,6 +71,7 @@ test('a reader on plain MCP may list and call the stateful tools', (): void => {
     'RunScript',
     'StopScript',
     'WriteResource',
+    'WriteScript',
   ]);
   // Raw MCP authorizes without annotations.
   for (const name of names)

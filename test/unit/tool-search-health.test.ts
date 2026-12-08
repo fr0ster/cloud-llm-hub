@@ -27,6 +27,7 @@ import {
 } from '../../srv/lib/providers';
 import { createRagStoreFactory } from '../../srv/lib/rag-store-factory';
 import { SapAiCoreEmbedder } from '../../srv/lib/sap-ai-core-embedder';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 import {
   assertToolSearchHealthy,
   queryToolCorpus,
@@ -1056,10 +1057,11 @@ test('local skills fail with an open breaker and recover through the raw embedde
   await assertToolSearchHealthy();
   expect(embedding.breaker.state).toBe('closed');
   expect(toolSearchFailure()).toBeUndefined();
-  expect(await rag.query(new TextOnlyEmbedding('skill'), 5)).toEqual({
-    ok: true,
-    value: [],
-  });
+  const result = await rag.query(new TextOnlyEmbedding('skill'), 5);
+  if (!result.ok) throw result.error;
+  expect(result.value.map((row) => row.metadata.id).sort()).toEqual(
+    [...stateToolNames(), 'FindTools'].map((name) => `tool:${name}`).sort(),
+  );
 });
 
 test('docs query probes bypass an open production embedder breaker', async () => {

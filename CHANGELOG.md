@@ -4,7 +4,18 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- Configurable per-subtask reader and writer retrieval depths: `LLM_AGENT_SUBTASK_K_READER` (2) and `LLM_AGENT_SUBTASK_K_WRITER` (1).
+
+- FindTools, a read-only executor companion to RunScript, searches the existing tool index for each script sub-need and returns ranked, permitted script-callable tool cards with arguments and documented answer shapes.
+
 ### Changed
+
+- Upgrade @mcp-abap-adt/lib to 26.5.8: WriteScript is a read-only hub state tool that saves a reusable QuickJS script in the session resource store; call RunScript with its script_uri and args for each run.
+
+- Tool search retrieves and merges tools per ordered SAP action subtask identified by the single step analysis call; skills still use the whole translated step.
+- Worker tool reselection between iterations is disabled; FindTools handles explicit recovery. Coordinator behavior is unchanged.
 
 - The executor always has the permitted script and resource tools, independently of retrieval relevance.
 - The executor defaults to working through scripts, reuses saved scripts and passes intermediate data through session resources instead of the model context.

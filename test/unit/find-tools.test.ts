@@ -1,0 +1,358 @@
+import type { HandlerEntry } from '@mcp-abap-adt/lib/handlers';
+import {
+  InMemoryRag,
+  type RagResult,
+  TextOnlyEmbedding,
+} from '@mcp-abap-adt/llm-agent';
+import { z } from 'zod';
+import {
+  buildEmbeddedMcpAdapter,
+  ExpositionFilteringRag,
+  runWithCallerExposition,
+} from '../../srv/agent-manager';
+import {
+  loadAccessRestrictions,
+  resetAccessPolicyForTest,
+} from '../../srv/lib/access-restrictions';
+import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
+import {
+  buildToolCard,
+  callFindTools,
+  scriptToolCandidates,
+} from '../../srv/lib/find-tools';
+import { scriptCatalogue } from '../../srv/lib/state-tools';
+import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
+import { capToolResult } from '../../srv/lib/tool-result-cap';
+import { runWithProfileTools } from '../../srv/request-session';
+
+jest.mock('../../srv/connections/destinationResolver', () => ({
+  resolveDestinationSapConfig: async () => ({
+    proxyType: 'OnPremise',
+    authenticationType: 'NoAuthentication',
+  }),
+}));
+
+function entry(name: string): HandlerEntry {
+  const result = scriptCatalogue('onprem').find(
+    (candidate) => candidate.toolDefinition.name === name,
+  );
+  if (!result) throw new Error(`Missing fixture: ${name}`);
+  return result;
+}
+
+it('builds concise summaries and typed arguments, including nested union arguments', () => {
+  const card = buildToolCard({
+    ...entry('GetClass'),
+    toolDefinition: {
+      name: 'GetClass',
+      description: 'Reads a class. More words.',
+      inputSchema: z.object({
+        name: z.string().describe('A name. Other details.'),
+        part: z.enum(['source', 'metadata']).optional(),
+      }),
+    },
+  });
+  expect(card.summary).toBe('Reads a class.');
+  expect(card.arguments).toEqual([
+    {
+      name: 'name',
+      type: 'string',
+      required: true,
+      description: 'A name. Other details.',
+    },
+    {
+      name: 'part',
+      type: 'string',
+      required: false,
+      enum: ['source', 'metadata'],
+      description: '',
+    },
+  ]);
+  expect(
+    buildToolCard(entry('GetSourcePart')).arguments.find(
+      ({ name }) => name === 'targets',
+    )?.items?.alternatives,
+  ).toHaveLength(2);
+});
+
+it('uses the library listing descriptors and supplements them with verified hub notes', () => {
+  const search = buildToolCard(entry('SearchObject'));
+  expect(search.answer).toContain('Terse TSV');
+  expect(search.answer).toContain('Columns:');
+  const whereUsed = buildToolCard(entry('GetWhereUsed')).answer;
+  for (const words of [
+    '# total',
+    'type, name, element, uri, usage',
+    '# package',
+    '# in CLAS/OC',
+    'empty type AND name',
+  ])
+    expect(whereUsed).toContain(words);
+  expect(buildToolCard(entry('GetPackageContents')).answer).toContain(
+    '# asked',
+  );
+  expect(buildToolCard(entry('GetObjectOutline')).answer).toContain(
+    'first_line',
+  );
+  expect(buildToolCard(entry('GetSourcePart')).answer).toContain('source_hash');
+  expect(buildToolCard(entry('GetTable')).answer).toContain(
+    '{success, table_name',
+  );
+  expect(buildToolCard(entry('GetClass')).answer).toContain(
+    '{success, class_name',
+  );
+});
+
+it('filters direct permissions, agent read policy, and actual library script eligibility', () => {
+  const read = entry('GetClass');
+  const denied = entry('GetTable');
+  const excluded: HandlerEntry = {
+    ...entry('GetSourcePart'),
+    scriptExcluded: 'session',
+  };
+  const write = entry('CreateClass');
+  expect(
+    scriptToolCandidates(
+      [read, denied, excluded, write],
+      new Set(['GetClass', 'GetTable', 'GetSourcePart', 'CreateClass']),
+      (name) => name !== 'GetTable',
+    ).map(({ toolDefinition }) => toolDefinition.name),
+  ).toEqual(['GetClass']);
+  expect(scriptToolCandidates([read], new Set(), () => true)).toEqual([]);
+});
+
+it('discovers WriteScript as an eligible session resource, subject to direct restrictions', () => {
+  const writeScript = entry('WriteScript');
+  expect(writeScript.scriptResource).toBe(true);
+  expect(scriptToolCandidates([writeScript], new Set(), () => true)).toEqual([
+    writeScript,
+  ]);
+  expect(scriptToolCandidates([writeScript], new Set(), () => false)).toEqual(
+    [],
+  );
+  const card = buildToolCard(writeScript);
+  expect(card.arguments).toEqual([
+    expect.objectContaining({ name: 'script', type: 'string', required: true }),
+  ]);
+  expect(card.answer).toContain(
+    'uri, kind: "script", scope: "session", mime_type, bytes',
+  );
+});
+
+it('validates the input and returns cards as JSON text without calling SAP', async () => {
+  const search = jest.fn(async () => [entry('GetClass')]);
+  expect((await callFindTools({ query: '' }, search)).isError).toBe(true);
+  expect(search).not.toHaveBeenCalled();
+  const result = await callFindTools({ query: 'class' }, search);
+  expect(search).toHaveBeenCalledWith('class');
+  expect(result.content?.[0]?.text).toBe(
+    JSON.stringify([buildToolCard(entry('GetClass'))]),
+  );
+});
+
+it('dispatches on the embedded adapter without a connection and ranks only eligible permitted results', async () => {
+  const inner = new InMemoryRag();
+  for (const name of [
+    'GetClass',
+    'GetTable',
+    'GetSourcePart',
+    'CreateReadEnvelope',
+  ]) {
+    await inner.writer().upsertRaw(`tool:${name}`, 'read class', {
+      exposition: 'readonly',
+      readOnlyHint: true,
+    });
+  }
+  await inner.writer().upsertRaw('tool:CreateClass', 'read class', {
+    exposition: 'high',
+    readOnlyHint: false,
+  });
+  const chat = jest.fn().mockResolvedValue({
+    ok: true,
+    value: {
+      content: JSON.stringify({
+        translation: 'read class',
+        needsAbapSystem: false,
+        writes: false,
+      }),
+    },
+  });
+  const rag = new ExpositionFilteringRag(
+    inner,
+    undefined,
+    undefined,
+    0,
+    new ToolQueryAnalyzer({ chat, streamChat: jest.fn() }),
+    undefined,
+    'classifier',
+    'smart',
+    2,
+    1,
+  );
+  const adapter = await buildEmbeddedMcpAdapter('test', rag);
+  const listed = await adapter.listTools();
+  if (!listed.ok) throw listed.error;
+  expect(listed.value.map(({ name }) => name)).toEqual(
+    expect.arrayContaining(['RunScript', 'FindTools']),
+  );
+  const resultNames = async () => {
+    const result = await adapter.callTool('FindTools', { query: 'read class' });
+    if (!result.ok) throw result.error;
+    expect(result.value.isError).not.toBe(true);
+    const [item] = z
+      .array(z.object({ type: z.literal('text'), text: z.string() }))
+      .parse(result.value.content);
+    if (!item) throw new Error('Missing MCP text');
+    const text = item.text;
+    const cards = z
+      .array(z.object({ name: z.string() }))
+      .parse(JSON.parse(text));
+    expect(cards.map(({ name }) => name)).toEqual(['GetClass']);
+    return cards;
+  };
+  try {
+    resetAccessPolicyForTest(
+      loadAccessRestrictions({ MCP_DENY_ACTIONS: 'GetTable' }, []),
+    );
+    await runWithCallerExposition(['readonly'], () =>
+      runWithProfileTools(
+        new AgentToolPermissions([
+          'FindTools',
+          'RunScript',
+          'GetClass',
+          'GetTable',
+          'CreateReadEnvelope',
+          'CreateClass',
+        ]),
+        resultNames,
+      ),
+    );
+    expect(chat).toHaveBeenCalled();
+  } finally {
+    resetAccessPolicyForTest();
+  }
+});
+
+it('uses the reader and writer k on ranked hits without injecting companions', async () => {
+  const reader = new InMemoryRag();
+  const writer = new InMemoryRag();
+  const rows: RagResult[] = [
+    {
+      text: 'excluded',
+      score: 10,
+      metadata: {
+        id: 'tool:GetTable',
+        exposition: 'readonly',
+        readOnlyHint: true,
+      },
+    },
+    {
+      text: 'first',
+      score: 5,
+      metadata: {
+        id: 'tool:GetClass',
+        exposition: 'readonly',
+        readOnlyHint: true,
+      },
+    },
+    {
+      text: 'second',
+      score: 4,
+      metadata: {
+        id: 'tool:GetPackageContents',
+        exposition: 'readonly',
+        readOnlyHint: true,
+      },
+    },
+    {
+      text: 'third',
+      score: 3,
+      metadata: {
+        id: 'tool:GetSourcePart',
+        exposition: 'readonly',
+        readOnlyHint: true,
+      },
+    },
+    {
+      text: 'writer first',
+      score: 6,
+      metadata: {
+        id: 'tool:CreateClass',
+        exposition: 'high',
+        readOnlyHint: false,
+      },
+    },
+    {
+      text: 'writer second',
+      score: 2,
+      metadata: {
+        id: 'tool:CreateTable',
+        exposition: 'high',
+        readOnlyHint: false,
+      },
+    },
+  ];
+  jest.spyOn(reader, 'query').mockResolvedValue({
+    ok: true,
+    value: rows.filter((row) => row.metadata.readOnlyHint),
+  });
+  jest.spyOn(writer, 'query').mockResolvedValue({
+    ok: true,
+    value: rows.filter((row) => !row.metadata.readOnlyHint),
+  });
+  const rag = new ExpositionFilteringRag(
+    reader,
+    writer,
+    undefined,
+    0,
+    undefined,
+    undefined,
+    'off',
+    'smart',
+    2,
+    1,
+  );
+  const selected = await rag.query(
+    new TextOnlyEmbedding('class'),
+    99,
+    { ragFilter: { exposition: ['readonly', 'high'] } },
+    new Set([
+      'GetClass',
+      'GetPackageContents',
+      'GetSourcePart',
+      'CreateClass',
+      'CreateTable',
+    ]),
+  );
+  if (!selected.ok) throw selected.error;
+  expect(selected.value.map((row) => row.metadata.id)).toEqual([
+    'tool:CreateClass',
+    'tool:GetClass',
+    'tool:GetPackageContents',
+  ]);
+});
+
+it('cards for the installed script-callable reader catalogue are serializable', () => {
+  for (const systemType of ['onprem', 'cloud'] as const) {
+    const entries = scriptCatalogue(systemType);
+    const eligible = scriptToolCandidates(
+      entries,
+      new Set(entries.map(({ toolDefinition }) => toolDefinition.name)),
+      () => true,
+    );
+    expect(eligible.length).toBeGreaterThan(0);
+    for (const entry of eligible) {
+      const card = buildToolCard(entry);
+      expect(card.name).toBe(entry.toolDefinition.name);
+      expect(card.answer).not.toBe('');
+      expect(() => JSON.stringify(card)).not.toThrow();
+    }
+  }
+});
+
+it('does not discard the cards at the generic result-size boundary', () => {
+  const result = {
+    content: JSON.stringify([buildToolCard(entry('GetWhereUsed'))]),
+  };
+  expect(capToolResult(result, 1, 'FindTools')).toEqual({ result });
+});

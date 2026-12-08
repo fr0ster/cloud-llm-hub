@@ -14,7 +14,9 @@ const envelopeTools = [
   'DiscardReadEnvelope',
   'ListReadEnvelopes',
 ].map((name) => `tool:${name}`);
-const stateTools = [...stateToolNames()].map((name) => `tool:${name}`);
+const stateTools = [...stateToolNames(), 'FindTools'].map(
+  (name) => `tool:${name}`,
+);
 
 async function search(
   seed: string,

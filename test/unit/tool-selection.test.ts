@@ -32,14 +32,36 @@ const envelopeNames = [
 
 const stateNames = [
   'RunScript',
+  'FindTools',
   'GetScriptRun',
   'StopScript',
   'WriteResource',
+  'WriteScript',
   'ReadResource',
   'ListResources',
   'DiscardResource',
 ];
 const stateIds = stateNames.map((name) => `tool:${name}`);
+const permittedStateNames = (denied: string) =>
+  stateNames.filter(
+    (name) =>
+      name !== denied && !(denied === 'RunScript' && name === 'FindTools'),
+  );
+const permittedStateIds = (denied: string) =>
+  permittedStateNames(denied.replace(/^tool:/, '')).map(
+    (name) => `tool:${name}`,
+  );
+
+it('uses cached hub-owned descriptions for the script resource tools', () => {
+  const docs = getSharedCorpusDocs();
+  for (const name of ['RunScript', 'WriteScript', 'WriteResource']) {
+    expect(docs.find((doc) => doc.name === name)).toMatchObject({
+      cached: true,
+      exposition: 'readonly',
+      readOnlyHint: true,
+    });
+  }
+});
 
 it.each(['step-kind', 'per-collection'] as const)(
   'expands an envelope-capable selection without score filtering or duplication (%s)',
@@ -232,9 +254,7 @@ it.each(['step-kind', 'per-collection'] as const)(
               .sort();
           expect(select()).toEqual([...stateIds].sort());
           for (const id of stateIds) {
-            expect(select([id])).toEqual(
-              stateIds.filter((other) => other !== id).sort(),
-            );
+            expect(select([id])).toEqual(permittedStateIds(id).sort());
           }
           expect(select(stateIds)).toEqual([]);
         }
@@ -272,7 +292,7 @@ it('always adds only available script and resource candidates to LLM retrieval',
     });
     if (!result.ok) throw result.error;
     expect([...result.value.names].sort()).toEqual(
-      ['GetClass', ...stateNames.filter((name) => name !== denied)].sort(),
+      ['GetClass', ...permittedStateNames(denied)].sort(),
     );
   }
   expect(
@@ -304,7 +324,7 @@ it('keeps always-on state tools subject to production RAG profile and exposition
         stateNames.filter((name) => name !== denied),
         ['readonly'],
       ),
-    ).toEqual(stateIds.filter((id) => id !== `tool:${denied}`).sort());
+    ).toEqual(permittedStateIds(denied).sort());
   }
   expect(await select(stateNames, ['high'])).toEqual([]);
   expect(await select([], ['readonly'])).toEqual([]);

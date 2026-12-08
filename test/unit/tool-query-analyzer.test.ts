@@ -18,6 +18,101 @@ const translated = 'Create a domain for the table';
 const llmWith = (chat: jest.Mock) => ({ chat }) as any;
 
 describe('ToolQueryAnalyzer', () => {
+  const subtasks = [
+    { text: 'List objects of package Z_TEST', writes: false },
+    { text: 'Read the source of table Z_TABLE', writes: false },
+    { text: 'Update program Z_REPORT', writes: true },
+  ];
+
+  it('returns ordered action-specific subtasks in one cached classifier call', async () => {
+    const chat = jest
+      .fn<ReturnType<ILlm['chat']>, Parameters<ILlm['chat']>>()
+      .mockResolvedValue({
+        ok: true,
+        value: {
+          content: JSON.stringify({
+            translation: translated,
+            needsAbapSystem: true,
+            writes: true,
+            subtasks,
+          }),
+          finishReason: 'stop',
+        },
+      });
+    const analyzer = new ToolQueryAnalyzer({ chat, streamChat: jest.fn() });
+    for (let i = 0; i < 2; i++)
+      expect(await analyzer.analyze(original)).toEqual({
+        text: translated,
+        needsAbapSystem: true,
+        writes: true,
+        subtasks,
+      });
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    undefined,
+    null,
+    [],
+    'read table',
+    [{ text: '', writes: false }],
+    [{ text: 'Read table', writes: 'false' }],
+    [{ text: 'Read table' }],
+  ])(
+    'falls back to the translated step for invalid subtasks %j',
+    async (invalidSubtasks) => {
+      const chat = jest
+        .fn<ReturnType<ILlm['chat']>, Parameters<ILlm['chat']>>()
+        .mockResolvedValue({
+          ok: true,
+          value: {
+            content: JSON.stringify({
+              translation: translated,
+              needsAbapSystem: true,
+              writes: true,
+              subtasks: invalidSubtasks,
+            }),
+            finishReason: 'stop',
+          },
+        });
+      const analyzer = new ToolQueryAnalyzer({ chat, streamChat: jest.fn() });
+      expect(await analyzer.analyze(original)).toEqual({
+        text: translated,
+        needsAbapSystem: true,
+        writes: true,
+        subtasks: [{ text: translated, writes: true }],
+      });
+      await analyzer.analyze(original);
+      expect(chat).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('discards subtasks when the step does not need a SAP system', async () => {
+    const chat = jest
+      .fn<ReturnType<ILlm['chat']>, Parameters<ILlm['chat']>>()
+      .mockResolvedValue({
+        ok: true,
+        value: {
+          content: JSON.stringify({
+            translation: 'Hello',
+            needsAbapSystem: false,
+            writes: false,
+            subtasks,
+          }),
+          finishReason: 'stop',
+        },
+      });
+    expect(
+      await new ToolQueryAnalyzer({ chat, streamChat: jest.fn() }).analyze(
+        'Hello',
+      ),
+    ).toEqual({
+      text: 'Hello',
+      needsAbapSystem: false,
+      writes: false,
+      subtasks: [],
+    });
+  });
   it('shares a terminal context failure and clears the settled lookup', async () => {
     const chat = jest.fn<ReturnType<ILlm['chat']>, Parameters<ILlm['chat']>>();
     chat
@@ -114,6 +209,7 @@ describe('ToolQueryAnalyzer', () => {
       text: translated,
       writes: false,
       needsAbapSystem: true,
+      subtasks: [{ text: translated, writes: false }],
     });
     expect(chat).toHaveBeenCalledTimes(1);
   });
@@ -136,13 +232,24 @@ describe('ToolQueryAnalyzer', () => {
         translator.analyze(original),
       ]),
     ).toEqual([
-      { text: translated, needsAbapSystem: true, writes: false },
-      { text: translated, needsAbapSystem: true, writes: false },
+      {
+        text: translated,
+        needsAbapSystem: true,
+        writes: false,
+        subtasks: [{ text: translated, writes: false }],
+      },
+      {
+        text: translated,
+        needsAbapSystem: true,
+        writes: false,
+        subtasks: [{ text: translated, writes: false }],
+      },
     ]);
     expect(await translator.analyze(original)).toEqual({
       text: translated,
       writes: false,
       needsAbapSystem: true,
+      subtasks: [{ text: translated, writes: false }],
     });
     expect(chat).toHaveBeenCalledTimes(1);
   });
@@ -189,6 +296,7 @@ describe('ToolQueryAnalyzer', () => {
       text: translated,
       writes: false,
       needsAbapSystem: true,
+      subtasks: [{ text: translated, writes: false }],
     });
     expect(chat).toHaveBeenCalledTimes(2);
   });
@@ -217,6 +325,7 @@ describe('ToolQueryAnalyzer', () => {
       text: translated,
       writes: false,
       needsAbapSystem: true,
+      subtasks: [{ text: translated, writes: false }],
     });
     expect(factory).toHaveBeenCalledTimes(2);
   });
@@ -403,6 +512,7 @@ describe('analyzer cancellation', () => {
         text: translated,
         writes: false,
         needsAbapSystem: false,
+        subtasks: [],
       });
       expect(chat).toHaveBeenCalledTimes(1);
       expect(jest.getTimerCount()).toBe(0);
@@ -471,6 +581,7 @@ test('a session waiting on a 429 retry does not hold another session query', asy
       text: 'Read table',
       writes: false,
       needsAbapSystem: true,
+      subtasks: [{ text: 'Read table', writes: false }],
     });
     expect(scopes).toEqual([a.quotaScope, b.quotaScope]);
     await analyzer.analyze('Read table');

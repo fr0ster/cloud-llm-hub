@@ -25,7 +25,12 @@ const make = (content: string) => {
 it('parses strict plain JSON', async () => {
   expect(
     await make(response('Hello', false)).analyzer.analyze('Hello'),
-  ).toEqual({ text: 'Hello', needsAbapSystem: false, writes: false });
+  ).toEqual({
+    text: 'Hello',
+    needsAbapSystem: false,
+    writes: false,
+    subtasks: [],
+  });
 });
 it.each([
   'invalid',
@@ -109,6 +114,7 @@ const trustedRows = [
     ...getSharedCorpusDocs()
       .filter((doc) => stateToolNames().has(doc.name))
       .map((doc) => doc.name),
+    'FindTools',
   ].map((name) =>
     expect.objectContaining({
       metadata: {
@@ -189,6 +195,7 @@ it('uses the translation for short non-ASCII text', async () => {
     text: 'English translation',
     needsAbapSystem: false,
     writes: false,
+    subtasks: [],
   });
   expect(chat).toHaveBeenCalledTimes(1);
 });

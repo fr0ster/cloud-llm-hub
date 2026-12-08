@@ -1,4 +1,5 @@
 import type { IToolRetriever, RagResult } from '@mcp-abap-adt/llm-agent';
+import { findToolsDefinition } from './find-tools';
 import { stateToolNames } from './state-tool-names';
 import type { SharedCorpusDoc } from './tool-corpus';
 import { collectionFor } from './tool-corpus';
@@ -53,6 +54,8 @@ export function withToolCompanions(retriever: IToolRetriever): IToolRetriever {
       for (const { name } of request.candidates) {
         if (companions.has(name)) names.add(name);
       }
+      if (names.has('RunScript') && allowed.has(findToolsDefinition.name))
+        names.add(findToolsDefinition.name);
       return { ...result, value: { ...result.value, names: [...names] } };
     },
   };
@@ -68,6 +71,7 @@ export function selectStepTools(
   kReader = 5,
   kWriter = 2,
   strategy: ToolSelection = 'step-kind',
+  rankedOnly = false,
 ): RagResult[] {
   if (strategy === 'per-collection') writes = undefined;
   const byName = new Map(docs.map((doc) => [doc.name, doc]));
@@ -94,6 +98,13 @@ export function selectStepTools(
   const found = (!grantsWriteLevel || writes !== true ? readers : []).concat(
     writers,
   );
+  if (rankedOnly)
+    return found
+      .sort((a, b) => b.score - a.score)
+      .filter(
+        (row, index) =>
+          found.findIndex((other) => nameOf(other) === nameOf(row)) === index,
+      );
   const objects = new Set(
     writers.map((row) => toolObjects[nameOf(row)]).filter(Boolean),
   );
@@ -128,6 +139,15 @@ export function selectStepTools(
   for (const doc of docs) {
     if (companions.has(doc.name)) addAllowed(doc);
   }
+  if (names.has('RunScript'))
+    addAllowed({
+      id: 'tool:FindTools',
+      name: findToolsDefinition.name,
+      text: findToolsDefinition.description,
+      exposition: 'readonly',
+      readOnlyHint: true,
+      cached: false,
+    });
   return found.filter(
     (row, index) =>
       found.findIndex((other) => nameOf(other) === nameOf(row)) === index,

@@ -17,7 +17,7 @@ const readTools = [
   'tool:ExecuteReadEnvelope',
   'tool:DiscardReadEnvelope',
   'tool:ListReadEnvelopes',
-  ...[...stateToolNames()].map((name) => `tool:${name}`),
+  ...[...stateToolNames(), 'FindTools'].map((name) => `tool:${name}`),
 ].sort();
 
 function searchWithAnalyzer(analyzer: ToolQueryAnalyzer) {
@@ -84,7 +84,7 @@ function searchWith(analyzeText: (text: string) => Promise<ToolQueryAnalysis>) {
   return result;
 }
 
-it('reuses identical analysis across iterations but analyzes a contextual re-selection', async () => {
+it('reuses identical step analysis and caches distinct search text separately', async () => {
   const chat = jest.fn().mockResolvedValue({
     ok: true,
     value: {

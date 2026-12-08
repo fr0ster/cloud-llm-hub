@@ -25,6 +25,7 @@ const withRequestLogger = jest.fn();
 const withCoordinator = jest.fn();
 const withDagCoordinator = jest.fn();
 const withToolCache = jest.fn();
+const withToolReselection = jest.fn();
 const buildMock = jest.fn();
 const mockLlmChat = jest.fn<
   ReturnType<ILlm['chat']>,
@@ -51,7 +52,7 @@ function makeChainableBuilder() {
   builder.withEmbedder = chainable(jest.fn());
   builder.withClassification = chainable(jest.fn());
   builder.withLlmCallStrategy = chainable(jest.fn());
-  builder.withToolReselection = chainable(jest.fn());
+  builder.withToolReselection = chainable(withToolReselection);
   builder.withToolSelectionStrategy = chainable(jest.fn());
   builder.withToolCandidateFilter = chainable(jest.fn());
   builder.withToolCache = chainable(withToolCache);
@@ -89,6 +90,7 @@ jest.mock('../../srv/lib/llm-factory', () => ({
 }));
 
 import type { ILlm, IMcpClient, ISmartAgent } from '@mcp-abap-adt/llm-agent';
+import { SmartAgentBuilder } from '@mcp-abap-adt/llm-agent-libs';
 import {
   MCPClientWrapper,
   McpClientAdapter,
@@ -97,6 +99,7 @@ import type { AgentConfig } from '../../srv/agent-config';
 import {
   buildAgentForDestination,
   buildExecutorWorker,
+  configureDestinationAgentBuilder,
   ExpositionFilteringRag,
   getCollectionRegistry,
   initProviders,
@@ -192,6 +195,34 @@ describe('buildExecutorWorker', () => {
     // SmartAgentSubAgent stores the built agent privately; behavior-check via
     // capabilities, which SmartAgentSubAgent always sets to this fixed shape.
     expect(worker.capabilities).toEqual({ contextPolicy: 'optional' });
+  });
+
+  it('keeps the initial tool selection for workers and leaves coordinator reselection unchanged', async () => {
+    await buildExecutorWorker(cancellationMcp, cancellationRag, config);
+    expect(SmartAgentBuilder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({ toolReselectPerIteration: false }),
+      }),
+    );
+    expect(withToolReselection).toHaveBeenCalledWith(false);
+    expect(withToolReselection).not.toHaveBeenCalledWith(true);
+    jest.clearAllMocks();
+    await configureDestinationAgentBuilder(
+      cancellationMcp,
+      cancellationRag,
+      config,
+      {
+        skipSkills: true,
+        skipRetrieval: true,
+        limitRole: 'coordinator',
+      },
+    );
+    expect(SmartAgentBuilder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({ toolReselectPerIteration: true }),
+      }),
+    );
+    expect(withToolReselection).toHaveBeenCalledWith(true);
   });
 
   it('installs no tool-result cache — the MCP server owns caching', async () => {
