@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Fixed
+
+- A model that refuses a sampling parameter through SAP AI Core orchestration no longer stops the agent (@mcp-abap-adt/sap-aicore-llm 31.3.2): newer models such as gpt-6.1 and reasoning gpt-5.x answer a temperature other than 1, or a top_p, with HTTP 400; the orchestration provider now drops that parameter for the model and retries, as the foundation provider already did. LLM_AGENT_TEMPERATURE=off is no longer needed for them.
+
 ## [12.5.0] - 2026-12-08
 
 ### Added
