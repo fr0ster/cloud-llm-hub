@@ -1,16 +1,9 @@
 // What a script may call (the policy of state-tools.ts), on the library's
 // real handler groups.
 import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
-import {
-  policyHandlerRegistry,
-  readEffectHandlerRegistry,
-} from '../../srv/lib/raw-handler-registry';
+import { policyHandlerRegistry } from '../../srv/lib/raw-handler-registry';
 import { stateToolNames } from '../../srv/lib/state-tool-names';
-import {
-  assertToolAllowed,
-  isReadOnlyTool,
-} from '../../srv/lib/tool-authorization';
-import { toolDefinitionAnnotations } from '../../srv/lib/tool-definition-effects';
+import { assertToolAllowed } from '../../srv/lib/tool-authorization';
 import { buildRawToolExpositionMap } from '../../srv/lib/tool-exposition-map';
 import {
   runWithProfileTools,
@@ -19,38 +12,32 @@ import {
 
 const developer = ['readonly', 'search', 'system', 'high'] as const;
 
-type Registry = ReturnType<typeof readEffectHandlerRegistry>;
+type Registry = ReturnType<typeof policyHandlerRegistry>;
 function toolsOf(registry: Registry) {
   return registry
     .getHandlerGroups()
     .flatMap((group) => group.getHandlers())
     .map((entry) => entry.toolDefinition);
 }
-function scriptTools(
-  exposition: Parameters<typeof readEffectHandlerRegistry>[0],
-) {
-  return toolsOf(readEffectHandlerRegistry(exposition));
+function scriptTools(exposition: Parameters<typeof policyHandlerRegistry>[0]) {
+  return toolsOf(policyHandlerRegistry(exposition));
 }
 
-test('a developer script reaches no tool that changes the system', (): void => {
-  const tools = scriptTools([...developer]);
-  expect(tools.length).toBeGreaterThan(0);
-  for (const tool of tools)
-    expect(isReadOnlyTool(tool.name, toolDefinitionAnnotations(tool))).toBe(
-      true,
-    );
-  const names = tools.map((tool) => tool.name);
-  for (const write of [
-    'RuntimeRunClass',
-    'RuntimeRunProgram',
-    'RuntimeCreateProfilerTraceParameters',
-    'UpdateClass',
-    'UpdateSourcePart',
-    'CreateClass',
-    'DeleteClass',
-    'ActivateObjects',
-  ])
-    expect(names).not.toContain(write);
+test('a developer script reaches the changes its direct calls pass', (): void => {
+  const names = scriptTools([...developer]).map((tool) => tool.name);
+  expect(names).toEqual(
+    expect.arrayContaining([
+      'CreateClass',
+      'UpdateClass',
+      'UpdateSourcePart',
+      'ActivateObjects',
+    ]),
+  );
+  const map = buildRawToolExpositionMap();
+  for (const name of names)
+    expect(() =>
+      assertToolAllowed(name, map.get(name), [...developer]),
+    ).not.toThrow();
 });
 
 test('a developer script still reads the source in parts', (): void => {

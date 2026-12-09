@@ -19,7 +19,6 @@ import { AdditionalReadHandlersGroup } from './additional-read-handlers';
 import type { ExpositionLevel } from './exposition';
 import {
   assertToolAllowed,
-  isReadOnlyTool,
   type ToolEffectAnnotations,
 } from './tool-authorization';
 import { toolDefinitionAnnotations } from './tool-definition-effects';
@@ -45,17 +44,6 @@ export function rawHandlerRegistry(exposition: ExpositionLevel[]) {
  */
 export function policyHandlerRegistry(exposition: ExpositionLevel[]) {
   return filteredRegistry(exposition, () => true);
-}
-
-/**
- * TEMPORARY(script-runs-handler-exporter): an agent's script reaches only
- * the reads among them: every entry whose effect is a read, whatever group
- * carries it (the system group's RuntimeRunClass, for one, is no read).
- */
-export function readEffectHandlerRegistry(exposition: ExpositionLevel[]) {
-  return filteredRegistry(exposition, (name, annotations) =>
-    isReadOnlyTool(name, annotations),
-  );
 }
 
 function filteredRegistry(

@@ -7,7 +7,6 @@ import {
   type ToolArgs,
   type ToolResultLike,
 } from '@mcp-abap-adt/lib/handlers';
-import { readOnlyToolNames } from '@mcp-abap-adt/lib/tool-set';
 import { z } from 'zod';
 
 const libDist = dirname(require.resolve('@mcp-abap-adt/lib'));
@@ -38,13 +37,12 @@ export function scriptToolCandidates(
   allowed: ReadonlySet<string>,
   directAllowed: (name: string) => boolean,
 ): HandlerEntry[] {
-  const reads = readOnlyToolNames();
   return entries.filter((entry) => {
     const name = entry.toolDefinition.name;
     return (
       directAllowed(name) &&
       scriptEligible(entry) &&
-      (entry.scriptResource === true || (allowed.has(name) && reads.has(name)))
+      (entry.scriptResource === true || allowed.has(name))
     );
   });
 }
@@ -325,6 +323,18 @@ const answerNotes: Record<string, string> = {
   GetTableContents: dataAnswer,
   GetSqlQuery: dataAnswer,
 };
+
+/** Whether the tool is served on `systemType` (any, when it is unknown). */
+export function servedOn(
+  entry: HandlerEntry,
+  systemType?: SapEnvironment,
+): boolean {
+  return (
+    systemType === undefined ||
+    servedDefinition(entry.toolDefinition, variantOfEnvironment(systemType)) !==
+      undefined
+  );
+}
 
 export function buildToolCard(
   entry: HandlerEntry,

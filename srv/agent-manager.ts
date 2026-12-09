@@ -201,13 +201,14 @@ import {
   callFindTools,
   findToolsDefinition,
   scriptToolCandidates,
+  servedOn,
 } from './lib/find-tools';
 import {
   createHubRagAccess,
   getHubRagAccess,
   initHubRagAccess,
 } from './lib/rag-access';
-import { readEffectHandlerRegistry } from './lib/raw-handler-registry';
+import { policyHandlerRegistry } from './lib/raw-handler-registry';
 import { createReadDedupContextStrategy } from './lib/read-dedup';
 import {
   createEnvelopeOwner,
@@ -2991,16 +2992,20 @@ export function clearDestinationStatesForTest(): void {
   destinationStates.clear();
 }
 
-/** The policy captured at RunScript start, also used for tool discovery. */
+/**
+ * The policy captured at RunScript start, also used for tool discovery: what
+ * a direct call of the same caller passes, writes included — the roles, the
+ * active profile and a read-only ceiling (checker, read-only profile).
+ */
 function agentScriptPolicy(exposition: ExpositionLevel[]) {
   return {
     allowed: new Set(
-      readEffectHandlerRegistry(exposition)
+      policyHandlerRegistry(exposition)
         .getHandlerGroups()
         .flatMap((group) => group.getHandlers())
         .map((entry) => entry.toolDefinition.name),
     ),
-    readsOnly: true,
+    readsOnly: isReadOnlyTools(),
   };
 }
 
@@ -3083,7 +3088,9 @@ export async function buildEmbeddedMcpAdapter(
             scope?.exposition ?? callerExposition.getStore()?.exposition ?? [];
           const policy = agentScriptPolicy(exposition);
           const candidates = scriptToolCandidates(
-            scriptCatalogue(systemType),
+            scriptCatalogue(systemType).filter((entry) =>
+              servedOn(entry, systemType),
+            ),
             policy.allowed,
             (candidate) =>
               !isToolDenied(candidate) &&
@@ -3206,7 +3213,7 @@ export async function buildEmbeddedMcpAdapter(
           userId: state?.userId ?? '',
           context: effectiveContext,
           // Fixed here, in the calling worker's context: its roles, profile
-          // and a checker's read-only ceiling; an agent's script only reads.
+          // and a checker's read-only ceiling; a script passes what a direct call passes.
           policy: agentScriptPolicy(requestScope.exposition ?? []),
         });
       } else {

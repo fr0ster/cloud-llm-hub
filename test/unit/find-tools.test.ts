@@ -24,6 +24,7 @@ import {
   buildToolCard,
   callFindTools,
   scriptToolCandidates,
+  servedOn,
 } from '../../srv/lib/find-tools';
 import { scriptCatalogue } from '../../srv/lib/state-tools';
 import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
@@ -197,7 +198,7 @@ it('keeps listing descriptors and text notes for tools without an output schema'
   expect(buildToolCard(entry('GetSqlQuery')).answer).toContain('total_rows');
 });
 
-it('filters direct permissions, agent read policy, and actual library script eligibility', () => {
+it('filters direct permissions, the script policy, and actual library script eligibility', () => {
   const read = entry('GetClass');
   const denied = entry('GetTable');
   const excluded: HandlerEntry = {
@@ -211,8 +212,14 @@ it('filters direct permissions, agent read policy, and actual library script eli
       new Set(['GetClass', 'GetTable', 'GetSourcePart', 'CreateClass']),
       (name) => name !== 'GetTable',
     ).map(({ toolDefinition }) => toolDefinition.name),
-  ).toEqual(['GetClass']);
+  ).toEqual(['GetClass', 'CreateClass']);
   expect(scriptToolCandidates([read], new Set(), () => true)).toEqual([]);
+  // A write the policy leaves out (read-only profile, checker) is not offered.
+  expect(
+    scriptToolCandidates([read, write], new Set(['GetClass']), () => true).map(
+      ({ toolDefinition }) => toolDefinition.name,
+    ),
+  ).toEqual(['GetClass']);
 });
 
 it('discovers WriteScript as an eligible session resource, subject to direct restrictions', () => {
@@ -471,9 +478,21 @@ it('uses the reader and writer k on ranked hits without injecting companions', a
   ]);
 });
 
-it('cards for the installed script-callable reader catalogue are serializable', () => {
+it('offers only the tools served on the system type', () => {
+  const names = (systemType: 'onprem' | 'cloud') =>
+    scriptCatalogue(systemType)
+      .filter((entry) => servedOn(entry, systemType))
+      .map(({ toolDefinition }) => toolDefinition.name);
+  expect(names('onprem')).toContain('ActivateProgram');
+  expect(names('cloud')).not.toContain('ActivateProgram');
+  expect(names('cloud')).toContain('CreateClass');
+});
+
+it('cards for the installed script-callable catalogue are serializable', () => {
   for (const systemType of ['onprem', 'cloud'] as const) {
-    const entries = scriptCatalogue(systemType);
+    const entries = scriptCatalogue(systemType).filter((entry) =>
+      servedOn(entry, systemType),
+    );
     const eligible = scriptToolCandidates(
       entries,
       new Set(entries.map(({ toolDefinition }) => toolDefinition.name)),
