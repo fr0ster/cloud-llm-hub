@@ -804,6 +804,29 @@ usage of their own calls in both forms. `execute_step` returns a `[usage]` line
 with the same JSON as `structuredContent.usage`. All use the per-model fields
 described above. For a multi-model tool result, use the entries in `usage.models`.
 
+**Session script and resource tools.** RunScript, GetScriptRun, StopScript,
+WriteResource, WriteScript, ReadResource, ListResources and DiscardResource
+require an open hub session. They do not change SAP themselves; a script run
+by RunScript changes SAP only through the tools its caller may call directly.
+WriteScript
+takes `{ "script": "return args.value;" }` and returns the script resource
+reference (`uri`, `kind: "script"`, `scope: "session"`, `mime_type`, `bytes`).
+Save a reusable program once and call RunScript with `script_uri` and `args`
+for subsequent runs. WriteResource remains available for transfer payloads,
+scripts and checkpoints. Resources end with the hub session.
+
+**Executor-local tool: FindTools.** When RunScript is available to an executor,
+FindTools is available as a companion (subject to permissions). It takes
+`{ "query": "list the objects of a package" }` and returns a JSON array as
+MCP text content. Each card contains `name`, `summary`, `arguments` (name, type,
+required, enum values where applicable, and description), and `answer`
+(documented result format and grouping). Call it once for each sub-need before
+writing a script. It does not contact SAP and cannot widen script permissions:
+an agent script may call exactly the SAP and session tools its caller may call
+directly, writes included, on the destination's system type. Hub tools (RAG,
+GetDumpSection) and external MCP tools are not callable from scripts. This is an internal executor tool, not
+an additional public agent MCP endpoint.
+
 Tool and worker usage is recorded on channel `mcp-agent` with the request trace
 and session identity.
 

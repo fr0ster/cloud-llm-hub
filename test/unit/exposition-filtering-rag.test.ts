@@ -1,9 +1,126 @@
 import {
+  type IQueryEmbedding,
   type IRag,
   type RagResult,
   TextOnlyEmbedding,
 } from '@mcp-abap-adt/llm-agent';
 import { ExpositionFilteringRag } from '../../srv/agent-manager';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
+import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
+
+it('selects per action, merges by first occurrence and searches skills on the whole step', async () => {
+  const step =
+    'List package Z_TEST, read its tables and update program Z_REPORT';
+  const subtasks = [
+    { text: 'List objects of package Z_TEST', writes: false },
+    { text: 'Read source of tables in package Z_TEST', writes: false },
+    { text: 'Update program Z_REPORT', writes: true },
+  ];
+  const chat = jest.fn().mockResolvedValue({
+    ok: true,
+    value: {
+      content: JSON.stringify({
+        translation: step,
+        needsAbapSystem: true,
+        writes: true,
+        subtasks,
+      }),
+    },
+  });
+  const row = (
+    name: string,
+    score: number,
+    readOnlyHint: boolean,
+  ): RagResult => ({
+    text: name,
+    score,
+    metadata: {
+      id: `tool:${name}`,
+      exposition: readOnlyHint ? 'readonly' : 'high',
+      readOnlyHint,
+    },
+  });
+  const reader = jest.fn(async (query: IQueryEmbedding, _k: number) => ({
+    ok: true as const,
+    value:
+      query.text === subtasks[0].text
+        ? [
+            row('GetPackageContents', 0.7, true),
+            row('GetPackageTree', 0.6, true),
+            row('GetClass', 0.5, true),
+          ]
+        : query.text === subtasks[1].text
+          ? [
+              row('GetTable', 0.99, true),
+              row('GetPackageContents', 0.95, true),
+              row('GetClass', 0.9, true),
+            ]
+          : [row('GetClass', 1, true)],
+  }));
+  const writer = jest.fn(async (_query: IQueryEmbedding, _k: number) => ({
+    ok: true as const,
+    value: [
+      row('UpdateProgram', 0.99, false),
+      row('CreateDomain', 0.98, false),
+    ],
+  }));
+  const skills = jest.fn(async (_query: IQueryEmbedding, _k: number) => ({
+    ok: true as const,
+    value: [{ text: 'Skill', score: 0.9, metadata: { id: 'skill:read' } }],
+  }));
+  const rag = new ExpositionFilteringRag(
+    { ...innerWith([]), query: reader },
+    { ...innerWith([]), query: writer },
+    { ...innerWith([]), query: skills },
+    3,
+    new ToolQueryAnalyzer({ chat, streamChat: jest.fn() }),
+  );
+  const result = await rag.query(new TextOnlyEmbedding(step), 10, {
+    ragFilter: { exposition: ['readonly', 'high'] },
+  });
+  if (!result.ok) throw result.error;
+  const ids = result.value.map((r) => r.metadata.id);
+  const seeds = [
+    'tool:GetPackageContents',
+    'tool:GetPackageTree',
+    'tool:GetTable',
+    'tool:UpdateProgram',
+  ];
+  expect(ids.filter((id) => seeds.includes(String(id)))).toEqual(seeds);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).not.toContain('tool:GetClass');
+  expect(ids).not.toContain('tool:CreateDomain');
+  expect(ids).toContain('tool:CreateProgram'); // existing writer expansion
+  expect(ids).toContain('skill:read');
+  expect(reader.mock.calls.map(([query]) => query.text)).toEqual(
+    subtasks.map(({ text }) => text),
+  );
+  expect(writer.mock.calls.map(([query]) => query.text)).toEqual(
+    subtasks.map(({ text }) => text),
+  );
+  expect(skills.mock.calls.map(([query]) => query.text)).toEqual([step]);
+  expect(chat).toHaveBeenCalledTimes(1);
+  reader.mockClear();
+  writer.mockClear();
+  skills.mockClear();
+  const scriptResult = await rag.query(
+    new TextOnlyEmbedding(step),
+    10,
+    {
+      ragFilter: { exposition: ['readonly', 'high'] },
+    },
+    new Set(['UpdateProgram', 'CreateDomain']),
+  );
+  if (!scriptResult.ok) throw scriptResult.error;
+  expect(scriptResult.value.map((r) => r.metadata.id)).toEqual([
+    'tool:UpdateProgram',
+    'tool:CreateDomain',
+  ]);
+  expect(reader.mock.calls.map(([query]) => query.text)).toEqual([step]);
+  expect(writer.mock.calls.map(([query]) => query.text)).toEqual([step]);
+  expect(skills).not.toHaveBeenCalled();
+  expect(chat).toHaveBeenCalledTimes(1);
+});
 
 type Row = Omit<RagResult, 'text'>;
 const embedding = new TextOnlyEmbedding('test');
@@ -19,6 +136,77 @@ function innerWith(rows: Row[]): IRag {
     writer: () => undefined,
   };
 }
+
+it('keeps whole-step skill retrieval separate when reader tools and skills share a store', async () => {
+  const step = 'List package Z_TEST and read its tables';
+  const subtasks = [
+    { text: 'List objects of package Z_TEST', writes: false },
+    { text: 'Read source of tables in package Z_TEST', writes: false },
+  ];
+  const chat = jest.fn().mockResolvedValue({
+    ok: true,
+    value: {
+      content: JSON.stringify({
+        translation: step,
+        needsAbapSystem: true,
+        writes: false,
+        subtasks,
+      }),
+    },
+  });
+  const query = jest.fn(async (embedding: IQueryEmbedding) => {
+    const whole = embedding.text === step;
+    const name = whole
+      ? 'GetClass'
+      : embedding.text === subtasks[0].text
+        ? 'GetPackageContents'
+        : 'GetTable';
+    return {
+      ok: true as const,
+      value: [
+        {
+          text: name,
+          score: 0.9,
+          metadata: {
+            id: `tool:${name}`,
+            exposition: 'readonly',
+            readOnlyHint: true,
+          },
+        },
+        {
+          text: 'Skill',
+          score: 1,
+          metadata: { id: whole ? 'skill:whole-step' : 'skill:subtask-only' },
+        },
+      ],
+    };
+  });
+  const rag = new ExpositionFilteringRag(
+    { ...innerWith([]), query },
+    undefined,
+    undefined,
+    3,
+    new ToolQueryAnalyzer({ chat, streamChat: jest.fn() }),
+  );
+  const result = await rag.query(new TextOnlyEmbedding(step), 10, {
+    ragFilter: { exposition: ['readonly'] },
+  });
+  if (!result.ok) throw result.error;
+  const ids = result.value.map((r) => r.metadata.id);
+  expect(ids).toEqual(
+    expect.arrayContaining([
+      'tool:GetPackageContents',
+      'tool:GetTable',
+      'skill:whole-step',
+    ]),
+  );
+  expect(ids).not.toContain('tool:GetClass');
+  expect(ids).not.toContain('skill:subtask-only');
+  expect(query.mock.calls.map(([embedding]) => embedding.text)).toEqual([
+    ...subtasks.map(({ text }) => text),
+    step,
+  ]);
+});
 
 describe('ExpositionFilteringRag exposition filter', () => {
   const rows: Row[] = [
@@ -173,7 +361,13 @@ describe('ExpositionFilteringRag — skill K cap (LLM_AGENT_SKILL_RAG_K, default
     const ids = res.value.map((r) => r.metadata.id);
     expect(count(ids, 'skill:')).toBe(3);
     // Both fixture tools are `high`; an unknown caller gets reader level.
-    expect(count(ids, 'tool:')).toBe(0);
+    expect(
+      ids
+        .filter((id) => typeof id === 'string' && id.startsWith('tool:'))
+        .sort(),
+    ).toEqual(
+      [...stateToolNames(), 'FindTools'].map((name) => `tool:${name}`).sort(),
+    );
   });
 
   it('recovers a tool ranked below k*3 when many skills outrank it', async () => {

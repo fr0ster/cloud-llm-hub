@@ -4,7 +4,11 @@ import {
   TextOnlyEmbedding,
 } from '@mcp-abap-adt/llm-agent';
 import { parseToolGate, parseToolGateTimeoutMs } from '../../srv/agent-config';
-import { ExpositionFilteringRag } from '../../srv/agent-manager';
+import {
+  ExpositionFilteringRag,
+  getSharedCorpusDocs,
+} from '../../srv/agent-manager';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 import { ToolQueryAnalyzer } from '../../srv/lib/tool-query-analyzer';
 import {
   runWithSessionId,
@@ -21,7 +25,12 @@ const make = (content: string) => {
 it('parses strict plain JSON', async () => {
   expect(
     await make(response('Hello', false)).analyzer.analyze('Hello'),
-  ).toEqual({ text: 'Hello', needsAbapSystem: false, writes: false });
+  ).toEqual({
+    text: 'Hello',
+    needsAbapSystem: false,
+    writes: false,
+    subtasks: [],
+  });
 });
 it.each([
   'invalid',
@@ -102,6 +111,10 @@ const trustedRows = [
     'ExecuteReadEnvelope',
     'DiscardReadEnvelope',
     'ListReadEnvelopes',
+    ...getSharedCorpusDocs()
+      .filter((doc) => stateToolNames().has(doc.name))
+      .map((doc) => doc.name),
+    'FindTools',
   ].map((name) =>
     expect.objectContaining({
       metadata: {
@@ -182,6 +195,7 @@ it('uses the translation for short non-ASCII text', async () => {
     text: 'English translation',
     needsAbapSystem: false,
     writes: false,
+    subtasks: [],
   });
   expect(chat).toHaveBeenCalledTimes(1);
 });

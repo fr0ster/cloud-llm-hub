@@ -95,6 +95,7 @@
     "DiscardReadEnvelope": null,
     "DiscardResource": null,
     "ExecuteReadEnvelope": null,
+    "FindTools": null,
     "GetATCFindings": null,
     "GetATCResult": null,
     "GetATCRunStatus": null,
@@ -263,6 +264,7 @@
     "UpdateTypeGroup": "typeGroup",
     "UpdateUnitTest": "unitTest",
     "ValidateServiceBinding": "service",
-    "WriteResource": null
+    "WriteResource": null,
+    "WriteScript": null
   }
 }

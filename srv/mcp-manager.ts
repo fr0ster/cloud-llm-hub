@@ -2,6 +2,7 @@ import { bearerToken } from './lib/principal';
 import {
   bindSystemIdentity,
   connectionSapIdentity,
+  connectionSystemType,
   warmSystemIdentity,
 } from './lib/system-identity-cache';
 import { processConnectionOpened } from './lib/usage/process-resources';
@@ -49,7 +50,10 @@ import {
   type LongSession,
   longSessionsIfReady,
 } from './lib/long-session';
-import { policyHandlerRegistry } from './lib/raw-handler-registry';
+import {
+  policyHandlerRegistry,
+  scriptAllowedToolNames,
+} from './lib/raw-handler-registry';
 import { type EstablishResult, safeStop } from './lib/request-connection';
 import {
   requestSystemContextResolver,
@@ -510,11 +514,10 @@ function callSessionStateTool(
     },
     // What this caller's direct calls pass, writes included.
     policy: {
-      allowed: new Set(
-        policyHandlerRegistry(p.exposition)
-          .getHandlerGroups()
-          .flatMap((group) => group.getHandlers())
-          .map((entry) => entry.toolDefinition.name),
+      allowed: scriptAllowedToolNames(
+        p.exposition,
+        rawToolGate(p.exposition),
+        connectionSystemType(p.connection),
       ),
       readsOnly: false,
     },

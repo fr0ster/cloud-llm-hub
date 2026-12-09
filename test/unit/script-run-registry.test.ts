@@ -1,16 +1,17 @@
 // What a script may call (the policy of state-tools.ts), on the library's
 // real handler groups.
+import {
+  assertAccessAllowed,
+  loadAccessRestrictions,
+  resetAccessPolicyForTest,
+} from '../../srv/lib/access-restrictions';
 import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
 import {
   policyHandlerRegistry,
-  readEffectHandlerRegistry,
+  scriptAllowedToolNames,
 } from '../../srv/lib/raw-handler-registry';
 import { stateToolNames } from '../../srv/lib/state-tool-names';
-import {
-  assertToolAllowed,
-  isReadOnlyTool,
-} from '../../srv/lib/tool-authorization';
-import { toolDefinitionAnnotations } from '../../srv/lib/tool-definition-effects';
+import { assertToolAllowed } from '../../srv/lib/tool-authorization';
 import { buildRawToolExpositionMap } from '../../srv/lib/tool-exposition-map';
 import {
   runWithProfileTools,
@@ -19,38 +20,32 @@ import {
 
 const developer = ['readonly', 'search', 'system', 'high'] as const;
 
-type Registry = ReturnType<typeof readEffectHandlerRegistry>;
+type Registry = ReturnType<typeof policyHandlerRegistry>;
 function toolsOf(registry: Registry) {
   return registry
     .getHandlerGroups()
     .flatMap((group) => group.getHandlers())
     .map((entry) => entry.toolDefinition);
 }
-function scriptTools(
-  exposition: Parameters<typeof readEffectHandlerRegistry>[0],
-) {
-  return toolsOf(readEffectHandlerRegistry(exposition));
+function scriptTools(exposition: Parameters<typeof policyHandlerRegistry>[0]) {
+  return toolsOf(policyHandlerRegistry(exposition));
 }
 
-test('a developer script reaches no tool that changes the system', (): void => {
-  const tools = scriptTools([...developer]);
-  expect(tools.length).toBeGreaterThan(0);
-  for (const tool of tools)
-    expect(isReadOnlyTool(tool.name, toolDefinitionAnnotations(tool))).toBe(
-      true,
-    );
-  const names = tools.map((tool) => tool.name);
-  for (const write of [
-    'RuntimeRunClass',
-    'RuntimeRunProgram',
-    'RuntimeCreateProfilerTraceParameters',
-    'UpdateClass',
-    'UpdateSourcePart',
-    'CreateClass',
-    'DeleteClass',
-    'ActivateObjects',
-  ])
-    expect(names).not.toContain(write);
+test('a developer script reaches the changes its direct calls pass', (): void => {
+  const names = scriptTools([...developer]).map((tool) => tool.name);
+  expect(names).toEqual(
+    expect.arrayContaining([
+      'CreateClass',
+      'UpdateClass',
+      'UpdateSourcePart',
+      'ActivateObjects',
+    ]),
+  );
+  const map = buildRawToolExpositionMap();
+  for (const name of names)
+    expect(() =>
+      assertToolAllowed(name, map.get(name), [...developer]),
+    ).not.toThrow();
 });
 
 test('a developer script still reads the source in parts', (): void => {
@@ -71,12 +66,33 @@ test('a reader on plain MCP may list and call the stateful tools', (): void => {
     'RunScript',
     'StopScript',
     'WriteResource',
+    'WriteScript',
   ]);
   // Raw MCP authorizes without annotations.
   for (const name of names)
     expect(() =>
       assertToolAllowed(name, map.get(name), ['readonly', 'search']),
     ).not.toThrow();
+  const exposition = ['readonly', 'search'] as const;
+  const scriptNames = () =>
+    scriptAllowedToolNames(
+      [...exposition],
+      (name) => {
+        assertToolAllowed(name, map.get(name), exposition);
+        assertAccessAllowed(name);
+      },
+      'onprem',
+    );
+  expect([...scriptNames()]).toEqual(expect.arrayContaining(names));
+  try {
+    resetAccessPolicyForTest(
+      loadAccessRestrictions({ MCP_DENY_ACTIONS: 'WriteResource' }, []),
+    );
+    expect(scriptNames().has('WriteResource')).toBe(false);
+    expect(scriptNames().has('ReadResource')).toBe(true);
+  } finally {
+    resetAccessPolicyForTest();
+  }
 });
 
 test('a reader on plain MCP: its scripts reach nothing its direct calls cannot', (): void => {

@@ -40,9 +40,10 @@ export function mergeCloudLocalTools(tools: ToolDocInput[]): ToolDocInput[] {
   const existingNames = new Set(tools.map((t) => t.name));
   // The stateful tools join with the hub's descriptions: the agent channels
   // dispatch them to the session's binding (state-tools.ts).
-  const toAppend = [...CLOUD_LOCAL_TOOLS, ...stateToolDocs()].filter(
-    (t) => !existingNames.has(t.name),
-  );
+  const toAppend = [
+    ...CLOUD_LOCAL_TOOLS,
+    ...stateToolDocs({ forRetrieval: true }),
+  ].filter((t) => !existingNames.has(t.name));
   return [...tools, ...toAppend];
 }
 

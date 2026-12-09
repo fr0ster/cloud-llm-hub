@@ -92,9 +92,10 @@ describe('role-scoped tool collections', () => {
     const names = result.value.map((row) => row.metadata.name);
     expect(reader.stats.queries).toBe(1);
     expect(writer.stats.queries).toBe(1);
-    expect(names).toHaveLength(docs.length);
+    const expected = [...docs.map((doc) => doc.name), 'FindTools'];
+    expect(names).toHaveLength(expected.length);
     expect(new Set(names).size).toBe(names.length);
-    expect([...names].sort()).toEqual(docs.map((doc) => doc.name).sort());
+    expect([...names].sort()).toEqual(expected.sort());
   });
 
   it('routes by explicit read-only effect', () => {

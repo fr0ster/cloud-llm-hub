@@ -5,6 +5,7 @@ import {
 } from '../../srv/agent-manager';
 import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
 import { resolveExposition } from '../../srv/lib/exposition';
+import { stateToolNames } from '../../srv/lib/state-tool-names';
 import { runWithProfileTools } from '../../srv/request-session';
 
 const envelopeTools = [
@@ -13,6 +14,9 @@ const envelopeTools = [
   'DiscardReadEnvelope',
   'ListReadEnvelopes',
 ].map((name) => `tool:${name}`);
+const stateTools = [...stateToolNames(), 'FindTools'].map(
+  (name) => `tool:${name}`,
+);
 
 async function search(
   seed: string,
@@ -67,11 +71,11 @@ it('expands writer seeds with allowed reads, checks and activation, without dupl
   expect(names[0]).not.toBe('tool:ActivateProgram');
 });
 
-it('expands reader seeds only with envelope companions beyond the reader budget', async () => {
+it('expands reader seeds with envelope and state tools beyond the reader budget', async () => {
   const rows = await search('GetProgram', 'MCP_Reader', 1, 1);
-  expect(rows).toHaveLength(1 + envelopeTools.length);
+  expect(rows).toHaveLength(1 + envelopeTools.length + stateTools.length);
   expect(rows.map((row) => row.metadata.id)).toEqual(
-    expect.arrayContaining(envelopeTools),
+    expect.arrayContaining([...envelopeTools, ...stateTools]),
   );
   expect(
     rows.every(
@@ -84,10 +88,10 @@ it('expands reader seeds only with envelope companions beyond the reader budget'
 
 it('generic envelope reads add companions but no object cluster members', async () => {
   const rows = await search('GetSqlQuery', 'MCP_Developer', 1, 1);
-  expect(rows).toHaveLength(1 + envelopeTools.length);
+  expect(rows).toHaveLength(1 + envelopeTools.length + stateTools.length);
   expect(rows[0].metadata.id).toBe('tool:GetSqlQuery');
   expect(rows.map((row) => row.metadata.id)).toEqual(
-    expect.arrayContaining(envelopeTools),
+    expect.arrayContaining([...envelopeTools, ...stateTools]),
   );
 });
 
@@ -155,7 +159,7 @@ it('caps both collections independently even when the caller requests a larger K
     result.value.filter(
       (row) =>
         row.metadata.exposition === 'readonly' &&
-        !envelopeTools.some((id) => id === row.metadata.id),
+        ![...envelopeTools, ...stateTools].some((id) => id === row.metadata.id),
     ),
   ).toHaveLength(1);
   expect(

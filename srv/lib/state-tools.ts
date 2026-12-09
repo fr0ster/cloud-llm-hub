@@ -1,7 +1,7 @@
 /**
  * The library's stateful tools in the hub: script runs (RunScript,
- * GetScriptRun, StopScript) and session resources (WriteResource,
- * ReadResource, ListResources, DiscardResource), `@mcp-abap-adt/lib` 26.5.
+ * GetScriptRun, StopScript) and session resources (WriteResource, WriteScript,
+ * ReadResource, ListResources, DiscardResource), `@mcp-abap-adt/lib` 26.5.9.
  *
  * Every piece of state they keep belongs to a library long session. The hub
  * gives each of its own long sessions one library session per SAP system and
@@ -13,9 +13,8 @@
  *
  * What a script may call is fixed at its run's start: the hub opens a policy
  * scope around the RunScript dispatch, and the strategy's `admit` (read by
- * the library at the run's start) closes over that scope's snapshot. An
- * agent's script only reads, within the calling worker's tools; a plain MCP
- * caller's script reaches what its direct calls pass.
+ * the library at the run's start) closes over that scope's snapshot. Both
+ * agent and plain MCP scripts reach only what their caller's direct calls pass.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
@@ -73,8 +72,6 @@ function verdict(
   call: ScriptToolCall,
 ): ScriptToolVerdict {
   if (!policy) return { allowed: false, words: 'no caller policy is in force' };
-  // The session's own resources: a script passes data by URI like a step.
-  if (isStateTool(call.name)) return { allowed: true };
   if (policy.readsOnly && !call.readOnly)
     return { allowed: false, words: 'an agent script only reads' };
   if (!policy.allowed.has(call.name))
@@ -153,6 +150,24 @@ export function bindingExporterOptions(): HandlerExporterOptions {
     requestsInFlight: readOptions().requestsInFlight,
     logger: loggerAdapter,
   };
+}
+
+/** Metadata of the actual script dispatch catalogue; no SAP call is made. */
+export function scriptCatalogue(
+  systemType?: ReturnType<typeof connectionSystemType>,
+) {
+  const owner = hubScriptRunOwner();
+  const keys = stateKeys();
+  const exporter = new HandlerExporter({
+    ...bindingExporterOptions(),
+    systemType,
+    ...(owner && keys
+      ? { scriptRuns: { owner, keys, tools: hubScriptTools } }
+      : {}),
+  });
+  const entries = exporter.getHandlerEntries();
+  void exporter.endSession(entries);
+  return entries;
 }
 
 /**
@@ -245,11 +260,13 @@ function wireResult(result: ToolResultLike): ToolResultLike {
 /** The hub's texts: the library's are defaults (scripts are pipelines here). */
 const HUB_DESCRIPTIONS: Record<string, string> = {
   RunScript:
-    "Build a deterministic pipeline: a JavaScript program calls the session's tools by name with mcp.call(name, args), processes their results and passes data from one tool to the next inside the program. Use it when several tool calls feed each other or a large amount of data must be reduced: only what the program returns enters the conversation, so intermediate results cost no context. Return only what the next step needs (for example a call or dependency graph with object, include and line references), never whole sources or full result lists. mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields; a failed call resolves with isError instead of throwing. A program saved with WriteResource (kind script) runs again by its URI with script_uri; pass the values it works on in args, a JSON object the program reads as args, instead of writing the program again. A call or two whose results the next step needs in full gains nothing from a script. The run is asynchronous: this call returns a handle; read the state and the program's return value with GetScriptRun.",
+    "Build a deterministic pipeline: a JavaScript program calls the session's tools by name with mcp.call(name, args), processes their results and passes data from one tool to the next inside the program. Use it when several tool calls feed each other or a large amount of data must be reduced: only what the program returns enters the conversation, so intermediate results cost no context. Return only what the next step needs (for example a call or dependency graph with object, include and line references), never whole sources or full result lists. mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields; a failed call resolves with isError instead of throwing. Save a program that may run again once with WriteScript, then run it by its URI with script_uri; pass the values that change in args, a JSON object the program reads as args, instead of writing the program again. A call or two whose results the next step needs in full gains nothing from a script. The run is asynchronous: this call returns a handle; read the state and the program's return value with GetScriptRun.",
   GetScriptRun:
     "Reads one of this session's script runs by its handle: its state and, once the run has ended, the program's return value or its error. Without a handle, lists this session's runs.",
   WriteResource:
     'Keeps text for this session under a URI, so a later step or a script reads it by URI instead of carrying it through the conversation: transfer for data passed between steps, script for a program to run again with RunScript script_uri, checkpoint for saved results. Every resource belongs to this session and ends with it.',
+  WriteScript:
+    'Saves a QuickJS program for this session as a script resource and returns its reference (uri, kind, scope, mime_type, bytes). Save a program that may run again once, then call RunScript with script_uri and args for each run instead of carrying its text through the conversation. The script resource ends with this session.',
   ReadResource:
     'Reads a resource of this session by its URI. Read it only when the next step needs the text itself; pass the URI on otherwise.',
   ListResources: "Lists this session's resources: URI, kind and size.",
@@ -268,7 +285,9 @@ function jsonSchema(inputSchema: z.ZodObject) {
 }
 
 /** The stateful tools as the hub lists them: none where scripts cannot run. */
-export function stateToolDocs(): ToolDocInput[] {
+export function stateToolDocs(options?: {
+  forRetrieval?: boolean;
+}): ToolDocInput[] {
   const registry = stateKeys();
   const owner = hubScriptRunOwner();
   if (!owner || !registry) return [];
@@ -289,5 +308,19 @@ export function stateToolDocs(): ToolDocInput[] {
       }));
     void exporter.endSession(entries);
   }
-  return docs;
+  // Return the stable retrieval text to the corpus builder: the new result
+  // channel changes how to consume an answer, not which tool to select.
+  // The live tool descriptions must not instruct scripts to parse structured answers.
+  if (options?.forRetrieval) return docs;
+  return docs.map((doc) =>
+    doc.name === 'RunScript'
+      ? {
+          ...doc,
+          description: (doc.description ?? '').replace(
+            "mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields;",
+            "mcp.call resolves to the tool's result { content, structuredContent?, isError? }: read structuredContent (answer.kind and answer.data when present) for tools that provide it; parse the text of content (JSON or TSV) only when there is no structured answer;",
+          ),
+        }
+      : doc,
+  );
 }

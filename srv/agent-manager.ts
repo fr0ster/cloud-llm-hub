@@ -198,18 +198,29 @@ import { runOutsideAdmission, trackCall } from './lib/admission-scope';
 import { AgentReadServer } from './lib/agent-read-server';
 import { destinationRequiresCredentials } from './lib/destination-authentication';
 import {
+  callFindTools,
+  findToolsDefinition,
+  scriptToolCandidates,
+  servedOn,
+} from './lib/find-tools';
+import {
   createHubRagAccess,
   getHubRagAccess,
   initHubRagAccess,
 } from './lib/rag-access';
-import { readEffectHandlerRegistry } from './lib/raw-handler-registry';
+import { scriptAllowedToolNames } from './lib/raw-handler-registry';
 import { createReadDedupContextStrategy } from './lib/read-dedup';
 import {
   createEnvelopeOwner,
   readOptions,
   sessionReadBuffers,
 } from './lib/session-read-buffers';
-import { callStateTool, isStateTool, stateToolDocs } from './lib/state-tools';
+import {
+  callStateTool,
+  isStateTool,
+  scriptCatalogue,
+  stateToolDocs,
+} from './lib/state-tools';
 import {
   connectionSapIdentity,
   connectionSystemType,
@@ -283,6 +294,7 @@ import {
   getRequestHistory,
   getRequestSessionId,
   getRequestUserId,
+  hasProfileToolScope,
   isReadOnlyTools,
   isToolGateBypassed,
   profileToolAllowed,
@@ -385,6 +397,10 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
     private readonly backend: RagBackendKind = getAgentConfig().rag.backends
       .tools,
     private readonly probeQueryEmbedder?: IQueryEmbedder,
+    private readonly subtaskKReader = getAgentConfig().agent.subtaskKReader ??
+      2,
+    private readonly subtaskKWriter = getAgentConfig().agent.subtaskKWriter ??
+      1,
   ) {}
 
   private search(
@@ -604,8 +620,10 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
     options?: CallOptions & {
       ragFilter?: { namespace?: string; exposition?: string[] };
     },
+    scriptNames?: ReadonlySet<string>,
   ) {
     const gateEnabled =
+      !scriptNames &&
       this.agentMode !== 'hard' &&
       this.toolGate !== 'off' &&
       !isToolGateBypassed();
@@ -613,12 +631,18 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
     const decision =
       analyzer && embedding.text
         ? await analyzer.analyze(embedding.text, getRequestHistory(), options)
-        : { text: embedding.text, needsAbapSystem: true, writes: undefined };
+        : {
+            text: embedding.text,
+            needsAbapSystem: true,
+            writes: undefined,
+            subtasks: undefined,
+          };
     // Tool searches must use their own retry policy even when the caller's
     // memoized embedding was built for a non-tool RAG collection.
-    if (this.queryEmbedder || decision.text !== embedding.text) {
-      embedding = this.queryEmbedder
-        ? new QueryEmbedding(decision.text, this.queryEmbedder, {
+    const originalEmbedding = embedding;
+    const embed = (text: string) =>
+      this.queryEmbedder
+        ? new QueryEmbedding(text, this.queryEmbedder, {
             ...options,
             ...(options?.usage
               ? {
@@ -629,8 +653,10 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
                 }
               : {}),
           })
-        : new TextOnlyEmbedding(decision.text);
-    }
+        : text === originalEmbedding.text
+          ? originalEmbedding
+          : new TextOnlyEmbedding(text);
+    embedding = embed(decision.text);
     const log = cds.log('tool-rag');
     // The caller's exposition, from the request options when the pipeline
     // forwards them and from the request-scoped store when it does not.
@@ -662,50 +688,92 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
     // k*3 could be all skills and tools would never be fetched. We know exactly how
     // many skills live in this store (the writer tracks them), so add that headroom
     // to GUARANTEE k tools are reachable even when all skills rank first.
-    const headroom = this.vectorizedSkillIds.size + deniedToolCount();
+    const headroom =
+      this.vectorizedSkillIds.size +
+      deniedToolCount() +
+      (scriptNames
+        ? getSharedCorpusDocs().filter((doc) => !scriptNames.has(doc.name))
+            .length
+        : 0);
     const overFetchK = k * 3 + headroom;
-    const readerFetchK = this.kReader * 3 + headroom;
-    const writerFetchK = this.kWriter * 3 + headroom;
-
-    // TWO SEPARATE SEARCHES, each with its own k — the budget is not divided.
-    // Step 1 always runs against the reader collection. Step 2 runs against the
-    // writer collection ONLY when the caller's roles grant that level, so a
-    // tool the role cannot execute never enters the model's context: it is not
-    // in a collection this caller searches.
-    //
-    // With no role we search the reader collection alone — the same fail-closed
-    // rule the post-filter applies below.
+    // FindTools retains its whole-query ranked selection and legacy K values.
+    const subtasks = scriptNames ? [] : (decision.subtasks ?? []);
     const grantsWriteLevel = (allowedExpositions ?? []).some(
       (e) => e === 'high',
     );
-    const searches = [
-      this.search(this.inner, 'reader', embedding, readerFetchK, cleanOpts),
-    ];
-    if (this.writerStore && grantsWriteLevel) {
-      searches.push(
-        this.search(
-          this.writerStore,
-          'writer',
-          embedding,
-          writerFetchK,
-          cleanOpts,
-        ),
-      );
-    }
-    // Skills are not role-gated: their own store is always searched, and the
-    // skill cap below applies across every collection as before.
-    if (this.skillStore) {
-      searches.push(
-        this.search(
-          this.skillStore,
-          'skills',
-          embedding,
-          overFetchK,
-          cleanOpts,
-        ),
-      );
-    }
-    const parts = await Promise.all(searches);
+    const queries = subtasks.length
+      ? subtasks
+      : [{ text: decision.text, writes: decision.writes }];
+    const kReader = subtasks.length ? this.subtaskKReader : this.kReader;
+    const kWriter = subtasks.length ? this.subtaskKWriter : this.kWriter;
+    const sharedSkills = !scriptNames && !this.skillStore && this.skillRagK > 0;
+    const wholeQueryIndex = queries.findIndex(
+      ({ text }) => text === decision.text,
+    );
+    const groupsPromise = Promise.all(
+      queries.map(async ({ text }, index) => {
+        const queryEmbedding = text === decision.text ? embedding : embed(text);
+        // Shared stores contain skills as well as tools. Preserve their whole-text
+        // search depth when a subtask already uses that text.
+        const readerK =
+          sharedSkills && index === wholeQueryIndex
+            ? Math.max(kReader, this.kReader)
+            : kReader;
+        const searches = [
+          this.search(
+            this.inner,
+            'reader',
+            queryEmbedding,
+            readerK * 3 + headroom,
+            cleanOpts,
+          ),
+        ];
+        if (this.writerStore && grantsWriteLevel)
+          searches.push(
+            this.search(
+              this.writerStore,
+              'writer',
+              queryEmbedding,
+              kWriter * 3 + headroom,
+              cleanOpts,
+            ),
+          );
+        return Promise.all(searches);
+      }),
+    );
+    // Skills are always retrieved on the whole translated step, never on its
+    // subtasks. In shared stores the reader holds the skill entries.
+    const separateSkills =
+      this.skillStore && !scriptNames
+        ? [
+            this.search(
+              this.skillStore,
+              'skills',
+              embedding,
+              overFetchK,
+              cleanOpts,
+            ),
+          ]
+        : sharedSkills && wholeQueryIndex < 0
+          ? [
+              this.search(
+                this.inner,
+                'reader',
+                embedding,
+                this.kReader * 3 + headroom,
+                cleanOpts,
+              ),
+            ]
+          : [];
+    const [groups, separateSkillParts] = await Promise.all([
+      groupsPromise,
+      Promise.all(separateSkills),
+    ]);
+    const skillParts =
+      sharedSkills && wholeQueryIndex >= 0
+        ? (groups[wholeQueryIndex] ?? [])
+        : separateSkillParts;
+    const parts = [...groups.flat(), ...separateSkillParts];
     const failed = parts.find((r) => !r.ok);
     const result = failed
       ? failed
@@ -716,37 +784,25 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
             .sort((a, b) => b.score - a.score),
         };
 
-    // Give tools their full k budget; cap skills at the top skillRagK by score.
-    // Input rows are score-descending from the inner store, so slicing keeps the best.
-    // Each collection is added to the context on its own: its tools are capped
-    // at k within that collection, never against the other one. A merged cap
-    // let a write tool that outscores every read tool (Delete* on a $TMP query)
-    // take the read tools' places. Skills are capped once, across both.
-    const capPerCollection = (collections: RagResult[][]) => {
-      const skills = collections
-        .flat()
-        .filter((r) => isSkillId(r.metadata.id))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, this.skillRagK);
-      const tools = selectStepTools(
-        collections.flat().filter((row) => !isSkillId(row.metadata.id)),
+    const select = (rows: RagResult[], writes: boolean | undefined) =>
+      selectStepTools(
+        rows.filter((row) => !isSkillId(row.metadata.id)),
         getSharedCorpusDocs(),
-        decision.writes,
+        writes,
         grantsWriteLevel,
         isAllowed,
-        this.kReader,
-        this.kWriter,
+        kReader,
+        kWriter,
         this.toolSelection,
+        !!scriptNames,
       );
-      return [...tools, ...skills];
-    };
 
     if (result.ok) {
       log.debug('RAG tool search results', {
         k,
         overFetchK,
-        kReader: this.kReader,
-        kWriter: this.kWriter,
+        kReader,
+        kWriter,
         writes: decision.writes,
         totalResults: result.value.length,
         // The EFFECTIVE value, not the requested one: with no role the filter
@@ -805,10 +861,11 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
         // nothing, and described success. Now the call is refused explicitly by
         // assertToolAllowed, so the executor gets a real error to report instead
         // of silence to paper over.
-        return true;
+        return !scriptNames;
       }
       return (
         typeof id === 'string' &&
+        (!scriptNames || scriptNames.has(id.replace(/^tool:/, ''))) &&
         !isToolDenied(id.replace(/^tool:/, '')) &&
         profileToolAllowed(id.replace(/^tool:/, '')) &&
         !!r.metadata.exposition &&
@@ -823,8 +880,14 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
     };
     const filtered = result.value.filter(isAllowed);
     if (gateEnabled && decision.needsAbapSystem === false) {
+      log.info('Tool search subtasks', JSON.stringify({ subtasks: [] }));
       log.info('tool gate closed', { reason: 'classifier' });
-      return { ok: true as const, value: [] };
+      // A worker may only be passing or reading session resources in this step.
+      // Keep its permitted state tools even when SAP relevance closes the gate.
+      return {
+        ok: true as const,
+        value: hasProfileToolScope() ? select([], decision.writes) : [],
+      };
     }
 
     if (filtered.length < result.value.length) {
@@ -841,14 +904,43 @@ export class ExpositionFilteringRag implements IRag, IRagEditor {
       });
     }
 
-    this.skillTrustPool ??= buildSkillsPool();
-    const perCollection = parts.map((r) =>
-      (r.ok ? r.value : []).filter(isAllowed),
+    const selected = groups.map((group, index) =>
+      select(
+        group.flatMap((r) => (r.ok ? r.value : [])).filter(isAllowed),
+        queries[index]?.writes,
+      ),
     );
+    const toolName = (row: RagResult) =>
+      String(row.metadata.id).replace(/^tool:/, '');
+    if (!scriptNames)
+      log.info(
+        'Tool search subtasks',
+        JSON.stringify({
+          subtasks: (decision.needsAbapSystem ? queries : []).map(
+            (subtask, index) => ({
+              ...subtask,
+              tools: selected[index]?.map(toolName) ?? [],
+            }),
+          ),
+        }),
+      );
+    const toolsByName = new Map<string, RagResult>();
+    for (const row of selected.flat()) {
+      const name = toolName(row);
+      if (!toolsByName.has(name)) toolsByName.set(name, row);
+    }
+    const tools = [...toolsByName.values()];
+    if (scriptNames) return { ok: true as const, value: tools };
+    const skills = skillParts
+      .flatMap((r) => (r.ok ? r.value : []))
+      .filter((row) => isSkillId(row.metadata.id) && isAllowed(row))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, this.skillRagK);
+    this.skillTrustPool ??= buildSkillsPool();
     return {
       ok: true as const,
       value: await trustedSkillResults(
-        capPerCollection(perCollection),
+        [...tools, ...skills],
         currentTrustResolver(),
         this.skillTrustPool,
       ),
@@ -1995,7 +2087,7 @@ export function isEmbeddedSystemTool(name: string): boolean {
   embeddedToolNames ??= new Set(
     exporterEntries().map((e) => e.toolDefinition.name),
   );
-  return embeddedToolNames.has(name);
+  return name === findToolsDefinition.name || embeddedToolNames.has(name);
 }
 function currentTrustResolver(): TrustResolver {
   return resolverFor(
@@ -2542,7 +2634,10 @@ async function initDestination(
   destinationStates.set(destinationName, state);
 
   try {
-    state.mcpAdapter = await buildEmbeddedMcpAdapter(destinationName);
+    state.mcpAdapter = await buildEmbeddedMcpAdapter(
+      destinationName,
+      sharedRag,
+    );
 
     // Build a full SmartAgent for this destination, referencing the SHARED
     // tool RAG (no per-destination re-vectorization).
@@ -2897,6 +2992,40 @@ export function clearDestinationStatesForTest(): void {
   destinationStates.clear();
 }
 
+function assertAgentToolAllowed(
+  name: string,
+  exposition: ExpositionLevel[] | undefined,
+) {
+  assertToolAllowed(
+    name,
+    getToolExpositionMap().get(name),
+    exposition,
+    getToolAnnotations().get(name),
+  );
+  assertAccessAllowed(name);
+}
+
+/**
+ * The policy captured at RunScript start, also used for tool discovery: what
+ * a direct call of the same caller passes, writes included — the roles, the
+ * active profile and a read-only ceiling (checker, read-only profile).
+ */
+export function agentScriptPolicy(
+  exposition: ExpositionLevel[],
+  systemType?: ReturnType<typeof connectionSystemType>,
+) {
+  return {
+    allowed: scriptAllowedToolNames(
+      exposition,
+      (name) => assertAgentToolAllowed(name, exposition),
+      systemType,
+    ),
+    // The allowed set is the whole boundary, including the hub's read-only
+    // ceiling. The library's read-only classification is not the hub's.
+    readsOnly: false,
+  };
+}
+
 /**
  * Build embedded MCP client (in-process, no HTTP).
  *
@@ -2906,6 +3035,7 @@ export function clearDestinationStatesForTest(): void {
  */
 export async function buildEmbeddedMcpAdapter(
   destinationName: string,
+  findRag?: ExpositionFilteringRag,
 ): Promise<McpClientAdapter> {
   const log = cds.log('agent-manager');
 
@@ -2929,6 +3059,9 @@ export async function buildEmbeddedMcpAdapter(
     if (!isToolDenied(def.name)) toolNames.add(def.name);
   }
 
+  if (toolNames.has('RunScript') && !isToolDenied(findToolsDefinition.name))
+    toolNames.add(findToolsDefinition.name);
+
   log.info('Building embedded MCP client', {
     destination: destinationName,
     connectionType: 'per-request',
@@ -2941,6 +3074,7 @@ export async function buildEmbeddedMcpAdapter(
   async function invokeEmbeddedTool(
     name: string,
     args: ToolArgs,
+    signal?: AbortSignal,
   ): Promise<ToolResultLike> {
     // AUTHORIZATION FIRST — before any dispatch, including the cloud-local
     // branch below and the recursive RuntimeGetDumpById call it makes.
@@ -2949,14 +3083,58 @@ export async function buildEmbeddedMcpAdapter(
     // cannot stop a model that asks for a tool by name because the user put
     // that name in the prompt. toolNames holds every tool and is cached per
     // destination, so without this check any caller could reach any tool.
-    assertToolAllowed(
+    assertAgentToolAllowed(
       name,
-      getToolExpositionMap().get(name),
-      connectionALS.getStore()?.exposition,
-      getToolAnnotations().get(name),
+      connectionALS.getStore()?.exposition ??
+        (name === findToolsDefinition.name
+          ? callerExposition.getStore()?.exposition
+          : undefined),
     );
 
-    assertAccessAllowed(name);
+    if (name === findToolsDefinition.name && toolNames.has(name)) {
+      const scope = connectionALS.getStore();
+      // Without a connection, offer only tools served on every system type
+      // and build their cards from the base definition.
+      const systemType = scope && connectionSystemType(scope.connection);
+      return callFindTools(
+        args,
+        async (query) => {
+          const exposition =
+            scope?.exposition ?? callerExposition.getStore()?.exposition ?? [];
+          const policy = agentScriptPolicy(exposition, systemType);
+          const candidates = scriptToolCandidates(
+            scriptCatalogue(systemType).filter((entry) =>
+              servedOn(entry, systemType),
+            ),
+            policy.allowed,
+            (candidate) =>
+              !isToolDenied(candidate) &&
+              destinationToolCandidateAllowed(
+                { name: candidate },
+                { ragFilter: { exposition } },
+              ),
+          );
+          const byName = new Map(
+            candidates.map((entry) => [entry.toolDefinition.name, entry]),
+          );
+          const rag = findRag ?? (await ensureSharedToolsVectorized());
+          const result = await rag.query(
+            new TextOnlyEmbedding(query),
+            getAgentConfig().agent.ragQueryK,
+            { ragFilter: { exposition }, signal },
+            new Set(byName.keys()),
+          );
+          if (!result.ok) throw result.error;
+          return result.value.flatMap((row) => {
+            const entry = byName.get(
+              String(row.metadata.id).replace(/^tool:/, ''),
+            );
+            return entry ? [entry] : [];
+          });
+        },
+        systemType,
+      );
+    }
 
     // Cloud-local tool: branch before the unknown-tool
     // check. Principal-scoped via the ALS dumpScope; the raw login is never in
@@ -3050,16 +3228,8 @@ export async function buildEmbeddedMcpAdapter(
           userId: state?.userId ?? '',
           context: effectiveContext,
           // Fixed here, in the calling worker's context: its roles, profile
-          // and a checker's read-only ceiling; an agent's script only reads.
-          policy: {
-            allowed: new Set(
-              readEffectHandlerRegistry(requestScope.exposition ?? [])
-                .getHandlerGroups()
-                .flatMap((group) => group.getHandlers())
-                .map((entry) => entry.toolDefinition.name),
-            ),
-            readsOnly: true,
-          },
+          // and a checker's read-only ceiling; a script passes what a direct call passes.
+          policy: agentScriptPolicy(requestScope.exposition ?? [], systemType),
         });
       } else {
         const entry = new HandlerExporter({
@@ -3146,9 +3316,25 @@ export async function buildEmbeddedMcpAdapter(
           inputSchema: def.inputSchema as ReturnType<typeof toJsonSchema>,
         });
       }
+      if (toolNames.has(findToolsDefinition.name))
+        list.push({
+          ...findToolsDefinition,
+          inputSchema: toJsonSchema(
+            z.object({
+              query: z
+                .string()
+                .describe(
+                  findToolsDefinition.inputSchema.properties.query.description,
+                ),
+            }),
+          ),
+        });
       return list;
     },
-    callToolHandler: async (name, args) => invokeEmbeddedTool(name, args),
+    // The embedded wrapper projects the result to content and isError for the
+    // model. Scripts dispatch through their state binding, retaining both channels.
+    callToolHandler: async (name, args, signal) =>
+      invokeEmbeddedTool(name, args, signal),
   });
 
   // connect() populates internal tools list from listToolsHandler
@@ -3281,7 +3467,7 @@ async function configureToolRetriever(
 }
 
 function destinationToolCandidateAllowed(
-  { name }: ToolCandidate,
+  { name }: Pick<ToolCandidate, 'name'>,
   options?: CallOptions,
 ): boolean {
   if (isRagTool(name)) return isRagToolExposed(name);
@@ -3304,6 +3490,10 @@ function destinationToolCandidateAllowed(
 
 const SESSION_HISTORY_GUIDANCE =
   "Relevant History is a selection of this session's turns by relevance and recency, shown oldest first with times. When statements in it conflict, the newer one takes priority. For questions about the whole conversation (what was asked first, everything we did, or a summary), read the full history in order using session_history_read, following next until absent.";
+
+function shouldReselectTools(role?: string): boolean {
+  return role !== 'executor';
+}
 
 /**
  * Shared builder configuration for destination-bound SmartAgents — the tool
@@ -3365,8 +3555,8 @@ export async function configureDestinationAgentBuilder(
         config.agent.historyRecencyWindow,
       ),
       refreshToolsPerIteration: false,
-      // Re-selection searches with new result/error context for recovery.
-      toolReselectPerIteration: true,
+      // Only the executor profile uses FindTools instead of reselection.
+      toolReselectPerIteration: shouldReselectTools(opts?.role),
       ragQueryK: config.agent.ragQueryK,
       // Disable classifier — all input treated as action. Ensures tool search always runs.
       classificationEnabled: false,
@@ -3465,7 +3655,7 @@ export async function configureDestinationAgentBuilder(
     // Without classifier, RAG query + tool selection always runs.
     .withLlmCallStrategy(new FallbackLlmCallStrategy())
     .withToolSelectionStrategy(dialogueResultToolSelection)
-    .withToolReselection(true)
+    .withToolReselection(shouldReselectTools(opts?.role))
     // No tool-result cache. The one this used to install was keyed by tool name
     // and arguments alone and shared by every caller of the destination, so a
     // hit handed one user another's result past assertToolAllowed and their own

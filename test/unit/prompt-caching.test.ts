@@ -242,6 +242,7 @@ test.each([undefined, 8192])(
       text: 'Inspect MARA',
       needsAbapSystem: true,
       writes: false,
+      subtasks: [],
     });
     expect(chat).toHaveBeenCalledTimes(1);
   },

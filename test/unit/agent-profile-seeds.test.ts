@@ -144,6 +144,34 @@ test('the analyst seed answers the brief and cites session evidence in its repor
     expect(analyst?.text).toContain(instruction);
 });
 
+test('the executor seed guides script-first workflows and resource handoffs', async () => {
+  const executor = (await loadAgentProfileSeeds()).find(
+    ({ id }) => id === 'executor',
+  );
+  for (const instruction of [
+    'Carry out a step with one script that composes the tool calls it needs, reads and authorized changes alike',
+    'A mechanical chain of changes (for example create a table, its CDS view, behavior definition and service, then activate) is one script; the rule above on changes applies to scripts too.',
+    'A list, a where-used result or a class source can be large: get it inside a script, never directly.',
+    'First, list the sub-tasks the step needs',
+    'Second, call FindTools for each sub-task and take the tool, its arguments and its answer shape from the cards; a script may call any tool FindTools returns.',
+    'sub-tasks that need only tool results and computation go into one script; start another script only where a sub-task needs your judgement on an earlier result',
+    'Never write data you have seen into the script text.',
+    'never guess object names.',
+    'GetObjectOutline gives the members and line ranges, GetSourcePart reads one member.',
+    'save each unit (object, member or group) with WriteResource',
+    'return a registry instead of the data',
+    'A count in the answer is a number the script counted from rows, never an estimate',
+    'A tool whose FindTools card has structured answers structuredContent: read its fields (answer.data: items with object_type, object_name, package, role result|container, totals; source parts with include, first_line, last_line, source_hash) instead of parsing content; parse content (JSON or TSV) only for tools without it.',
+    'save the raw text of every SAP tool answer with WriteResource (kind transfer) before parsing it',
+    'run a script that reads the saved answer with ReadResource instead of calling the SAP tool again.',
+    'When a script fails, read the error and fix that script; do not switch to direct calls, guessed names or starting over.',
+    'A change script logs each change it made and its result (console.log), checks isError after every call and stops at the first failure; after a failure read its log in GetScriptRun and the objects themselves to see what was applied, and never repeat a change that succeeded.',
+    'Then read only the resources the answer needs and return references and summaries, never whole sources or full lists.',
+  ])
+    expect(executor?.text).toContain(instruction);
+  expect(executor?.text).not.toContain('with direct tool calls, not scripts');
+});
+
 test.each([
   ['name: analyst\nname: analyst', 'duplicate YAML key'],
   ['name: analyst\nceiling: all', 'unsupported key'],

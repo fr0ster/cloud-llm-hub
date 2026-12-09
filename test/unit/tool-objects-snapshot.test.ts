@@ -28,6 +28,7 @@ it.each([
   ['GetLocalTypes', 'class'],
   ['CreateCdsUnitTest', 'unitTest'],
   ['GetSqlQuery', null],
+  ['WriteScript', null],
   ['ActivateProgram', 'program'],
 ])('%s belongs to %s', (name, object) => {
   expect(snapshot.tools[String(name)]).toBe(object);

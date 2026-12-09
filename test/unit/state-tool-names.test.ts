@@ -21,6 +21,7 @@ describe('state tool names', () => {
       'RunScript',
       'StopScript',
       'WriteResource',
+      'WriteScript',
     ]);
     expect(stateToolNames()).toBe(names);
     const reader = resolveExposition(['MCP_Reader']);

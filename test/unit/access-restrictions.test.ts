@@ -122,7 +122,7 @@ function connection(): IAbapConnection {
 const exposition = resolveExposition(['MCP_Developer']);
 const restrictedEnv = {
   MCP_DENY_ACTIONS:
-    'Delete*,GetClass,GetSqlQuery,RuntimeGetDumpById,WriteResource,RunScript',
+    'Delete*,GetClass,GetSqlQuery,RuntimeGetDumpById,WriteResource,WriteScript,RunScript',
   MCP_ALLOWED_PACKAGES: '$TMP',
   MCP_ALLOWED_TABLES: 'T000',
 };
@@ -234,6 +234,8 @@ test.each([
   ['GetClass', ['GetClass']],
   ['GetSqlQuery', ['GetSqlQuery']],
   ['RunScript', ['RunScript']],
+  ['WriteResource', ['WriteResource']],
+  ['WriteScript', ['WriteScript']],
   ['RuntimeGetDumpById', ['RuntimeGetDumpById', 'GetDumpSection']],
   ['GetDumpSection', ['GetDumpSection']],
 ] as const)(
@@ -267,7 +269,7 @@ test('CatalogGroup keeps exactly the allow-list when defaultAction is deny', () 
       loadAccessRestrictions(
         {
           MCP_ALLOW_ACTIONS:
-            'GetClass,GetTableContents,RunScript,GetDumpSection,RuntimeGetDumpById',
+            'GetClass,GetTableContents,RunScript,WriteResource,WriteScript,GetDumpSection,RuntimeGetDumpById',
           MCP_DEFAULT_ACTION: 'deny',
         },
         [],
@@ -278,10 +280,24 @@ test('CatalogGroup keeps exactly the allow-list when defaultAction is deny', () 
       'GetClass',
       'GetTableContents',
       'RunScript',
+      'WriteResource',
+      'WriteScript',
       'GetDumpSection',
       'RuntimeGetDumpById',
     ]),
   );
+});
+
+test('an exact allow-list must name WriteScript separately; Write* denies both resource writers', () => {
+  setRestrictions({
+    MCP_DEFAULT_ACTION: 'deny',
+    MCP_ALLOW_ACTIONS: 'WriteResource',
+  });
+  expect(allowedToolNames()).toEqual(new Set(['WriteResource']));
+  expect(isToolDenied('WriteScript')).toBe(true);
+  setRestrictions({ MCP_DENY_ACTIONS: 'Write*' });
+  expect(isToolDenied('WriteResource')).toBe(true);
+  expect(isToolDenied('WriteScript')).toBe(true);
 });
 
 test('the process policy is cached and removes the expected final catalog names', () => {
@@ -296,6 +312,7 @@ test('the process policy is cached and removes the expected final catalog names'
           'RuntimeGetDumpById',
           'GetDumpSection',
           'WriteResource',
+          'WriteScript',
           'RunScript',
         ].includes(name),
     ),
@@ -511,6 +528,7 @@ test('a denied plain MCP call does not need to establish a SAP session', () => {
   expect(needsSapConnection(call('GetClass'))).toBe(false);
   expect(needsSapConnection(call('RunScript'))).toBe(false);
   expect(needsSapConnection(call('WriteResource'))).toBe(false);
+  expect(needsSapConnection(call('WriteScript'))).toBe(false);
   expect(needsSapConnection([call('GetClass'), call('DeleteClass')])).toBe(
     false,
   );
@@ -627,37 +645,40 @@ test('read envelope recording checks the table before sending the read', async (
   }
 });
 
-test('callStateTool refuses a denied RunScript even in an open session before creating a binding', async () => {
-  setRestrictions({ MCP_DENY_ACTIONS: 'RunScript' });
-  const sessions = new LongSessionRegistry(
-    { ttlMs: 60_000, maxSessions: 10, maxPerUser: 10, queueLength: 2 },
-    { onClose: async () => {} },
-  );
-  const session = sessions.open('alice', {});
-  if ('refused' in session) throw new Error(session.refused);
-  try {
-    const result = await callStateTool(
-      'RunScript',
-      { script: 'return 1;' },
-      {
-        session,
-        userId: 'alice',
-        context: { connection: connection(), logger: loggerAdapter },
-        policy: { allowed: new Set(['RunScript']), readsOnly: false },
-      },
+test.each(['RunScript', 'WriteScript'])(
+  'callStateTool refuses a denied %s even in an open session before creating a binding',
+  async (name) => {
+    setRestrictions({ MCP_DENY_ACTIONS: name });
+    const sessions = new LongSessionRegistry(
+      { ttlMs: 60_000, maxSessions: 10, maxPerUser: 10, queueLength: 2 },
+      { onClose: async () => {} },
     );
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result)).toContain('access restrictions');
-    expect(session.stateBindings).toBeUndefined();
-    expect(io).not.toHaveBeenCalled();
-  } finally {
-    await sessions.close(session.userId, session.key, 'explicit');
-  }
-});
+    const session = sessions.open('alice', {});
+    if ('refused' in session) throw new Error(session.refused);
+    try {
+      const result = await callStateTool(
+        name,
+        { script: 'return 1;' },
+        {
+          session,
+          userId: 'alice',
+          context: { connection: connection(), logger: loggerAdapter },
+          policy: { allowed: new Set([name]), readsOnly: false },
+        },
+      );
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).toContain('access restrictions');
+      expect(session.stateBindings).toBeUndefined();
+      expect(io).not.toHaveBeenCalled();
+    } finally {
+      await sessions.close(session.userId, session.key, 'explicit');
+    }
+  },
+);
 
 test('a state binding script cannot call a denied tool or create in a denied package', async () => {
   setRestrictions({
-    MCP_DENY_ACTIONS: 'GetClass,WriteResource',
+    MCP_DENY_ACTIONS: 'GetClass,WriteResource,WriteScript',
     MCP_ALLOWED_PACKAGES: '$TMP',
   });
   const owner = hubScriptRunOwner();
@@ -677,6 +698,14 @@ test('a state binding script cannot call a denied tool or create in a denied pac
       const signal = new AbortController().signal;
       const denied = await context.dispatch('GetClass', {}, signal);
       expect(JSON.stringify(denied)).toContain('not a tool of this channel');
+      const deniedScript = await context.dispatch(
+        'WriteScript',
+        { script: 'return 1;' },
+        signal,
+      );
+      expect(JSON.stringify(deniedScript)).toContain(
+        'not a tool of this channel',
+      );
       const disallowed = await context.dispatch(
         'CreateProgram',
         createArgs,
@@ -704,6 +733,10 @@ test('a state binding script cannot call a denied tool or create in a denied pac
       },
     };
     expect((await callStateTool('WriteResource', {}, call)).isError).toBe(true);
+    expect(
+      (await callStateTool('WriteScript', { script: 'return 1;' }, call))
+        .isError,
+    ).toBe(true);
     const result = await callStateTool(
       'RunScript',
       { script: 'return await mcp.call("GetClass", {});' },

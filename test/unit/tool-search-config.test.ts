@@ -8,7 +8,17 @@ import {
 const originalStrategy = process.env.LLM_AGENT_TOOLS_SELECTION;
 const originalReader = process.env.LLM_AGENT_TOOLS_K_READER;
 const originalWriter = process.env.LLM_AGENT_TOOLS_K_WRITER;
+const originalSubtaskReader = process.env.LLM_AGENT_SUBTASK_K_READER;
+const originalSubtaskWriter = process.env.LLM_AGENT_SUBTASK_K_WRITER;
+const originalAgentFile = cds.env.agent;
 afterEach(() => {
+  if (originalSubtaskReader === undefined)
+    delete process.env.LLM_AGENT_SUBTASK_K_READER;
+  else process.env.LLM_AGENT_SUBTASK_K_READER = originalSubtaskReader;
+  if (originalSubtaskWriter === undefined)
+    delete process.env.LLM_AGENT_SUBTASK_K_WRITER;
+  else process.env.LLM_AGENT_SUBTASK_K_WRITER = originalSubtaskWriter;
+  cds.env.agent = originalAgentFile;
   if (originalReader === undefined) delete process.env.LLM_AGENT_TOOLS_K_READER;
   else process.env.LLM_AGENT_TOOLS_K_READER = originalReader;
   if (originalWriter === undefined) delete process.env.LLM_AGENT_TOOLS_K_WRITER;
@@ -17,6 +27,33 @@ afterEach(() => {
     delete process.env.LLM_AGENT_TOOLS_SELECTION;
   else process.env.LLM_AGENT_TOOLS_SELECTION = originalStrategy;
   clearAgentConfig();
+});
+it('loads subtask depths with file, environment and launch precedence', () => {
+  delete process.env.LLM_AGENT_SUBTASK_K_READER;
+  delete process.env.LLM_AGENT_SUBTASK_K_WRITER;
+  cds.env.agent = {};
+  expect(loadAgentConfig([]).agent).toMatchObject({
+    subtaskKReader: 2,
+    subtaskKWriter: 1,
+  });
+  cds.env.agent = { subtaskKReader: 3, subtaskKWriter: 4 };
+  expect(loadAgentConfig([]).agent).toMatchObject({
+    subtaskKReader: 3,
+    subtaskKWriter: 4,
+  });
+  process.env.LLM_AGENT_SUBTASK_K_READER = '6';
+  expect(loadAgentConfig([]).agent).toMatchObject({
+    subtaskKReader: 6,
+    subtaskKWriter: 4,
+  });
+  process.env.LLM_AGENT_SUBTASK_K_WRITER = '7';
+  expect(loadAgentConfig([]).agent).toMatchObject({
+    subtaskKReader: 6,
+    subtaskKWriter: 7,
+  });
+  expect(
+    loadAgentConfig(['--subtask-k-reader=8', '--subtask-k-writer', '9']).agent,
+  ).toMatchObject({ subtaskKReader: 8, subtaskKWriter: 9 });
 });
 it('defaults to step-kind/5/2 with unset environment and reads independent overrides', () => {
   delete process.env.LLM_AGENT_TOOLS_K_READER;

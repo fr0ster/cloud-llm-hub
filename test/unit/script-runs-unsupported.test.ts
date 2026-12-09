@@ -12,9 +12,16 @@ test('no owner: the agent channels list no stateful tool', (): void => {
   expect(stateToolDocs()).toEqual([]);
   expect(
     mergeCloudLocalTools([]).filter((tool) =>
-      ['RunScript', 'GetScriptRun', 'StopScript', 'WriteResource'].includes(
-        tool.name,
-      ),
+      [
+        'RunScript',
+        'GetScriptRun',
+        'StopScript',
+        'WriteResource',
+        'WriteScript',
+        'ReadResource',
+        'ListResources',
+        'DiscardResource',
+      ].includes(tool.name),
     ),
   ).toEqual([]);
 });

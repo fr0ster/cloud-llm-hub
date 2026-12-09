@@ -691,7 +691,7 @@ graph LR
 
 ## 7. Request Lifecycle — Agent / LLM Flow
 
-Each tool search asks `ToolQueryAnalyzer` to translate and classify its query. The analyzer uses one classifier-model call and the full user and assistant messages supplied as context. Matching queries can share valid or pending analysis when the context and quota scope also match. A confident negative suppresses MCP tools and skills for that search. Short queries, uncertain results, errors and cancellation keep tools. Hard mode, delegated `execute_step` and `LLM_AGENT_TOOL_GATE=off` bypass the gate and still use the translation. Analysis waits for completion or caller cancellation.
+Each step tool search asks `ToolQueryAnalyzer` to translate and classify its query and identify ordered SAP system action subtasks with independent read/write flags. The analyzer uses one classifier-model call and the full user and assistant messages supplied as context. A missing or malformed subtask list falls back to one subtask with the translated text and step write flag. Matching queries can share valid or pending analysis when the context and quota scope also match. A confident negative suppresses SAP tool and skill retrieval results for that search, retaining permitted session state tools for a scoped worker. Short queries, uncertain results, errors and cancellation keep tools. Hard mode, delegated `execute_step` and `LLM_AGENT_TOOL_GATE=off` bypass the gate and still use the translation. Analysis waits for completion or caller cancellation. For each subtask, RAG independently retrieves reader/writer seeds (defaults 2/1), applies the existing step-kind selection, including permitted object clusters and companions, and merges the tool names in first-occurrence order. Skills are searched once on the whole translated step. The tool-rag info log records subtasks and their selected tool names. Workers keep their initial selection throughout the tool loop; FindTools provides explicit recovery with its existing whole-query ranked search. The coordinator configuration is unchanged.
 
 
 > This is the flow through the **primary** agent surfaces — `/mcp/agent/stream/http` (`execute_step`), `/v1/chat/completions`, `/v1/messages`. The two `/v1/*` handlers build their per-request connection via `establishRequestConnection` (`request-connection.ts`); `/mcp/agent/stream/http` builds its own via the local `buildConnectionForDestination` in `agent-mcp.ts`. All three then call `getSmartAgent` directly, enter the per-request ALS scope through `runWithRequestConnection` (exported from `agent-manager.ts`), then the chat surfaces converge on the selected chat coordinator shown in Step 4, and `execute_step` on its executor (Step 4 explains why).
@@ -737,7 +737,7 @@ sequenceDiagram
     participant ABAP as SAP ABAP (via connectionALS)
 
     Handle->>Exec: dispatch work step (adaptive plan or fixed 1-node DAG)
-    Exec->>RAG: semantic tool search (top-K)
+    Exec->>RAG: semantic tool search (per subtask top-K)
     RAG-->>Exec: candidate tool set
     Exec->>Adapter: call tool (embedded MCP client)
     Adapter->>ABAP: HandlerExporter handler → ADT HTTP call
@@ -1158,9 +1158,11 @@ graph TB
 | `LLM_AGENT_MAX_ITERATIONS` | `agent-config.ts` | Max tool-loop iterations (default: unlimited; a positive integer enables the limit, `off` disables it) |
 | `LLM_AGENT_RAG_TYPE` | `agent-config.ts`, `agent-manager.ts` | Selects the tool-intent RAG mode. `in-memory` (the default) is keyword-only and builds **no** embedder (`agent-manager.ts`: `if (ragType === 'in-memory') return null`). **Any other value** — every deployment template sets `vector` — takes the vector path, with the embedder chosen by `LLM_AGENT_PROVIDER`. There is no separate Ollama backend, despite the `RagType` union in `agent-config.ts` still naming `ollama` |
 | `LLM_AGENT_RAG_QUERY_K` | `agent-config.ts` | Complete history turns per retrieval and legacy budget for other RAG stores; tool search uses separate reader/writer budgets |
-| `LLM_AGENT_TOOLS_K_READER` | `agent-config.ts` | Reader collection seed budget, default `5`; positive integer |
-| `LLM_AGENT_TOOLS_K_WRITER` | `agent-config.ts` | Writer collection seed budget, default `2`; positive integer. Write roles expand found object clusters within their allowed tools |
-| `LLM_AGENT_TOOLS_SELECTION` | `step-kind` | `per-collection`: reader top-k plus writer clusters; `step-kind`: RO reader top-k, RW writer clusters, UNKNOWN union. Invalid values refuse startup. |
+| `LLM_AGENT_TOOLS_K_READER` | `agent-config.ts` | Reader seeds for whole-query fallback and FindTools, default `5`; positive integer |
+| `LLM_AGENT_TOOLS_K_WRITER` | `agent-config.ts` | Writer seeds for whole-query fallback and FindTools, default `2`; positive integer. Write roles expand found object clusters within their allowed tools |
+| `LLM_AGENT_SUBTASK_K_READER` | `agent-config.ts` | Reader seeds per analyzed subtask, default `2`; positive integer |
+| `LLM_AGENT_SUBTASK_K_WRITER` | `agent-config.ts` | Writer seeds per analyzed subtask, default `1`; positive integer |
+| `LLM_AGENT_TOOLS_SELECTION` | `step-kind` | `per-collection`: reader top-k plus writer clusters; `step-kind`: RO reader top-k, RW writer clusters, UNKNOWN union, applied per subtask when available. Invalid values refuse startup. |
 | `LLM_AGENT_CLASSIFIER_MODEL` | `agent-config.ts` (`llm.classifierModel`) | Model for helper calls (classification, query translation); falls back to `LLM_AGENT_MODEL` |
 | `LLM_AGENT_SKILL_RAG_K` | `agent-config.ts` (`agent.skillRagK`) | Most `skill:*` entries one tool-RAG query surfaces (default `3`; `0` disables skills). Skills and tools compete for one top-K |
 | `LLM_AGENT_ALLOW_LLM_ONLY_FALLBACK` | `agent-config.ts` (`agent.allowLlmOnlyFallback`) | `true`: a request naming no destination may fall back to the LLM-only agent when the default destination is not ready |
@@ -1170,7 +1172,7 @@ graph TB
 | `MCP_SKIP_ENV_LOAD` | `env-setup.ts` | Prevents mcp-abap-adt .env loading |
 | `LLM_AGENT_SAP_RELEVANCE_SCORE` | deprecated | Ignored, including invalid values; automatic suspicion-based review was removed. |
 
-Tool selection uses explicit read-only effects, independently of exposition permissions and retrieval backend. Defaults: `step-kind`, reader k=5, writer k=2. Only writer seeds expand object clusters; cluster members retain permission filtering. Without write rights both strategies return readers only. The analyzer returns strict `writes` in its existing call; missing or invalid responses mean UNKNOWN. `per-collection` ignores step kind; `step-kind` uses it and adds no independent reader seeds to RW.
+Tool selection uses explicit read-only effects, independently of exposition permissions and retrieval backend. Defaults: `step-kind`, reader k=2 and writer k=1 per analyzed subtask; whole-query retrieval retains reader k=5 and writer k=2. Only writer seeds expand object clusters; cluster members retain permission filtering. Without write rights both strategies return readers only. The analyzer returns strict `writes` for the step and for each subtask in one call; invalid step analysis means UNKNOWN, while missing or invalid subtasks fall back to the translated step. `per-collection` ignores the write flag; `step-kind` uses it and adds no independent reader seeds to RW.
 
 Baseline oracle evaluation on 91 cases (29 RO, 62 RW), with reader k=2 / writer k=1 and bge-m3 precomputed document vectors:
 
@@ -1181,9 +1183,9 @@ Baseline oracle evaluation on 91 cases (29 RO, 62 RW), with reader k=2 / writer 
 | keyword only | per-collection | 28/29 | 50/62 | 78/91 | 11.66 / 22 | 9.73 / 21 |
 | keyword only | step-kind | 27/29 | 50/62 | 77/91 | 2.00 / 2 | 9.08 / 21 |
 
-The default is `step-kind` with reader k=5 and writer k=2, chosen from the 91-case bge-m3 vector evaluation: RO 29/29 with 5 tools; RW 61/62 with an average of 11.89 tools (90/91 total). Writer k=1 gives only 58/62 RW hits. The table above records the earlier reader k=2 / writer k=1 baseline. These are oracle step-kind measurements: the harness uses expected tool effects, without an LLM classification call.
+The retained whole-query defaults are `step-kind` with reader k=5 and writer k=2, chosen from the 91-case bge-m3 vector evaluation: RO 29/29 with 5 tools; RW 61/62 with an average of 11.89 tools (90/91 total). Writer k=1 gives only 58/62 RW hits. The table above records the earlier reader k=2 / writer k=1 baseline. These are oracle step-kind measurements: the harness uses expected tool effects, without an LLM classification call.
 
-Run `npm run eval:tools -- --bundle srv/tool-embeddings.879dc890b222.json --store vector --embedder ollama` or `npm run eval:tools -- --store in-memory --embedder none` (`--keyword` alias). The harness defaults to `--k-reader 5 --k-writer 2`, matching the hub; pass `--k-reader 2 --k-writer 1` to reproduce the baseline. It uses hub factories and real selection code, prints both strategies and misses, and supports `--store in-memory|vector|qdrant`, `--url` for Qdrant, `--embedder none|ollama|openai|sap-ai-core`, `--model` and `--embedder-url`. `--bundle` defaults to the committed bundle and supplies vectors only on fingerprint match; otherwise the selected embedder vectorizes documents. It never rewrites bundles.
+Run `npm run eval:tools -- --bundle srv/tool-embeddings.879dc890b222.json --store vector --embedder ollama` or `npm run eval:tools -- --store in-memory --embedder none` (`--keyword` alias). The harness retains its oracle whole-query defaults of `--k-reader 5 --k-writer 2`; pass `--k-reader 2 --k-writer 1` to reproduce the baseline. It does not decompose steps into subtasks. It uses hub factories and real selection code, prints both strategies and misses, and supports `--store in-memory|vector|qdrant`, `--url` for Qdrant, `--embedder none|ollama|openai|sap-ai-core`, `--model` and `--embedder-url`. `--bundle` defaults to the committed bundle and supplies vectors only on fingerprint match; otherwise the selected embedder vectorizes documents. It never rewrites bundles.
 
 ### Key HTTP Headers (Per-Request)
 
@@ -1380,6 +1382,30 @@ All destination-based connections use `executeHttpRequest` from `@sap-cloud-sdk/
 - Token refresh
 
 ### Agent Tool Access: Embedded, Not Self-Loop-HTTP
+
+The hub discovers the library's session state tools from their metadata:
+RunScript, GetScriptRun, StopScript, WriteResource, WriteScript, ReadResource,
+ListResources and DiscardResource. They do not change SAP themselves (a
+script run by RunScript changes SAP only through the tools its caller may call
+directly) and remain available to permitted workers independently of retrieval relevance.
+WriteScript saves a QuickJS program as a session script resource; RunScript
+takes its `script_uri` and per-run `args` so the source need not be resent.
+The state belongs to the hub session and SAP principal and ends with the session.
+WriteScript is also callable from scripts subject to access restrictions.
+
+The hub owns `FindTools`, a read-only companion offered whenever the permitted
+`RunScript` tool is offered, including when the SAP relevance gate closes.
+It searches the same shared reader/writer tool corpus with the existing
+query translation and selection k values. It filters candidates before
+selection using the caller's role, profile, access restrictions, system type,
+the script policy and the library's script eligibility predicate. It returns
+ranked hits without skills, writer-cluster expansion or unrelated companions.
+The hub adds FindTools as a companion rather than embedding its description in
+the corpus. Its cards use the library's listing descriptors and hub-maintained
+answer notes; no SAP request is made to discover a format. An agent script's
+boundary is its caller's direct-call boundary (roles, profile, deny list,
+read-only ceiling of checker and read-only profiles), writes included; hub and
+external MCP tools are not callable from scripts. Discovery grants nothing.
 
 The agent does **not** call its own `/mcp/stream/http` over HTTP. `buildEmbeddedMcpAdapter()` (`agent-manager.ts`) builds an **in-process** MCP client: `HandlerExporter` (`@mcp-abap-adt/lib`) yields tool handlers directly, which are wrapped in `MCPClientWrapper` with `transport: 'embedded'` and adapted to `IMcpClient` via `McpClientAdapter`. The per-request ABAP connection is injected into the handler context (via `connectionALS`), not resolved through an HTTP round-trip. This means the LLM agent uses the same tool handlers that `mcp-abap-adt` exposes over `/mcp/stream/http`, without an actual network hop.
 

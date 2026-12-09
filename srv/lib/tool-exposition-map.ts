@@ -106,6 +106,7 @@ export function buildToolExpositionMap(
     map.set(tool, 'readonly');
   // Hub session state changes no SAP object; script calls have their own admission.
   for (const name of stateToolNames()) map.set(name, 'readonly');
+  map.set('FindTools', 'readonly');
   return map;
 }
 

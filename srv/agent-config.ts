@@ -317,10 +317,14 @@ export interface AgentConfig {
 
     /** History turn retrieval count and legacy budget for other RAG stores (default: 5). */
     ragQueryK: number;
-    /** Reader tool seeds per query (default: 2). */
+    /** Reader tool seeds per whole-query search (default: 5). */
     kReader?: number;
-    /** Writer tool seeds per query (default: 1). */
+    /** Writer tool seeds per whole-query search (default: 2). */
     kWriter?: number;
+    /** Reader tool seeds per analyzed subtask (default: 2). */
+    subtaskKReader?: number;
+    /** Writer tool seeds per analyzed subtask (default: 1). */
+    subtaskKWriter?: number;
     /** Tool selection strategy; default chosen by oracle evaluation. */
     toolSelection?: 'per-collection' | 'step-kind';
 
@@ -652,7 +656,12 @@ export function parseDestinationConfig(
  * @throws Error if required configuration is missing
  */
 let warnedClusterStrategy = false;
-export function loadAgentConfig(): AgentConfig {
+export function loadAgentConfig(
+  launch: readonly string[] = process.argv.slice(2),
+): AgentConfig {
+  const agentFile:
+    | { subtaskKReader?: number | string; subtaskKWriter?: number | string }
+    | undefined = cds.env?.agent;
   const historyRetrievalFile:
     | { recencyWeight?: number | string; rrfK?: number | string }
     | undefined = cds.env?.historyRetrieval;
@@ -836,6 +845,24 @@ export function loadAgentConfig(): AgentConfig {
       toolSelection: parseToolSelection(process.env.LLM_AGENT_TOOLS_SELECTION),
       kReader: parseToolSearchK(process.env.LLM_AGENT_TOOLS_K_READER, 5),
       kWriter: parseToolSearchK(process.env.LLM_AGENT_TOOLS_K_WRITER, 2),
+      subtaskKReader: parseToolSearchK(
+        toolSearchKValue(
+          launch,
+          '--subtask-k-reader',
+          process.env.LLM_AGENT_SUBTASK_K_READER,
+          agentFile?.subtaskKReader,
+        ),
+        2,
+      ),
+      subtaskKWriter: parseToolSearchK(
+        toolSearchKValue(
+          launch,
+          '--subtask-k-writer',
+          process.env.LLM_AGENT_SUBTASK_K_WRITER,
+          agentFile?.subtaskKWriter,
+        ),
+        1,
+      ),
       toolGate: parseToolGate(process.env.LLM_AGENT_TOOL_GATE),
       toolGateTimeoutMs: parseToolGateTimeoutMs(
         process.env.LLM_AGENT_TOOL_GATE_TIMEOUT_MS,
@@ -1095,7 +1122,28 @@ export function dialogueMaxCorrections(): number {
   return value;
 }
 
-/** Positive integer budgets for the two tool collections. */
+/** Resolve tool depth from the file, environment and launch in that order. */
+function toolSearchKValue(
+  launch: readonly string[],
+  flag: string,
+  env: string | undefined,
+  file: number | string | undefined,
+): string | undefined {
+  let value = env ?? (file === undefined ? undefined : String(file));
+  for (let i = 0; i < launch.length; i++) {
+    const arg = launch[i];
+    if (arg.startsWith(`${flag}=`)) value = arg.slice(flag.length + 1);
+    else if (arg === flag) {
+      const next = launch[++i];
+      if (!next || next.startsWith('--'))
+        throw new Error(`${flag} requires a value`);
+      value = next;
+    }
+  }
+  return value;
+}
+
+/** Positive integer retrieval depths for the two tool collections. */
 export function parseToolSearchK(
   value: string | undefined,
   fallback: number,
