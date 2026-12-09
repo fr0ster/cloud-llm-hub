@@ -12,6 +12,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
+- Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.5.9: FindTools publishes structured answer schemas, scripts read structuredContent, and direct model tool messages retain the legacy content.
+
 - Upgrade @mcp-abap-adt/lib to 26.5.8: WriteScript is a read-only hub state tool that saves a reusable QuickJS script in the session resource store; call RunScript with its script_uri and args for each run.
 
 - Tool search retrieves and merges tools per ordered SAP action subtask identified by the single step analysis call; skills still use the whole translated step.

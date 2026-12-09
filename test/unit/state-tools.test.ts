@@ -34,7 +34,34 @@ const reads: ScriptPolicy = {
 };
 
 function connectionFor(login: string): IAbapConnection {
-  const connection = {} as IAbapConnection;
+  const connection: IAbapConnection = {
+    connect: async () => {},
+    disconnect: async () => {},
+    getBaseUrl: async () => 'https://sap',
+    getSessionId: () => null,
+    setSessionType() {},
+    async makeAdtRequest(options) {
+      if (options.url.endsWith('/systeminformation'))
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: {},
+          request: {},
+          data: { userName: login.toUpperCase(), systemID: 'DEV' },
+        };
+      if (options.url.includes('/repository/informationsystem/search'))
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: {},
+          request: {},
+          data: '<adtcore:objectReferences xmlns:adtcore="http://www.sap.com/adt/core"><adtcore:objectReference adtcore:name="ZCL_FIXTURE" adtcore:type="CLAS/OC" adtcore:packageName="$TMP" adtcore:uri="/sap/bc/adt/oo/classes/zcl_fixture" adtcore:description="Fixture"/></adtcore:objectReferences>',
+        };
+      throw new Error(`Unexpected SAP request: ${options.url}`);
+    },
+  };
   bindSystemIdentity(connection, {
     sapConfig: {
       url: 'https://sap/path',
@@ -122,6 +149,7 @@ test('the hub lists the eight stateful tools with its own texts', (): void => {
   expect(runScript?.description).toContain('script_uri');
   expect(runScript?.description).toContain('args');
   expect(runScript?.description).toContain('WriteScript');
+  expect(runScript?.description).toContain('structuredContent');
   const writeScript = docs.find((doc) => doc.name === 'WriteScript');
   expect(writeScript?.description).toContain(
     'script resource ends with this session',
@@ -295,4 +323,78 @@ test('invalid arguments become an error answer for plain MCP', async (): Promise
   const answer = await pending.catch(failureAnswer);
   expect(answer.isError).toBe(true);
   expect(answer.content?.[0]?.type).toBe('text');
+});
+
+test('RunScript receives structuredContent beside legacy content from a permitted SAP read', async () => {
+  const sessions = registry();
+  const session = open(sessions, 'alice');
+  const alice = connectionFor('alice');
+  const policy: ScriptPolicy = {
+    allowed: new Set(['SearchObject']),
+    readsOnly: true,
+  };
+  try {
+    const started = await call(
+      'RunScript',
+      {
+        script:
+          'const result = await mcp.call("SearchObject", { object_name: "ZCL_FIXTURE" }); return { content: result.content, structuredContent: result.structuredContent, isError: result.isError === true };',
+      },
+      session,
+      alice,
+      policy,
+    );
+    expect(started.isError).not.toBe(true);
+    const { handle } = z
+      .object({ handle: z.string(), state: z.literal('running') })
+      .parse(JSON.parse(text(started)));
+    const schema = z.object({
+      state: z.string(),
+      result: z.json().optional(),
+      error: z.json().optional(),
+    });
+    let answer: z.infer<typeof schema>;
+    do {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const result = await call(
+        'GetScriptRun',
+        { handle },
+        session,
+        alice,
+        policy,
+      );
+      expect(result.isError).not.toBe(true);
+      answer = schema.parse(JSON.parse(text(result)));
+    } while (answer.state === 'running' || answer.state === 'starting');
+    if (answer.state !== 'finished') throw new Error(JSON.stringify(answer));
+    expect(answer).toMatchObject({
+      state: 'finished',
+      result: {
+        isError: false,
+        content: expect.arrayContaining([
+          expect.objectContaining({
+            text: expect.stringContaining('ZCL_FIXTURE'),
+          }),
+        ]),
+        structuredContent: {
+          answer: {
+            kind: 'answer',
+            data: {
+              items: [
+                expect.objectContaining({
+                  object_type: 'CLAS/OC',
+                  object_name: 'ZCL_FIXTURE',
+                  package: '$TMP',
+                  role: 'result',
+                }),
+              ],
+              totals: { items: 1, containers: 0 },
+            },
+          },
+        },
+      },
+    });
+  } finally {
+    await sessions.close(session.userId, session.key, 'explicit');
+  }
 });

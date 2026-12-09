@@ -23,6 +23,7 @@ import { bindTestCaller } from './helpers/bind-test-caller';
 
 const mockTool = {
   calls: [] as string[],
+  modelToolMessages: [] as Array<{ role: string; content?: string }>,
   /** What lib reports as responsible and master system inside each tool call. */
   seen: [] as unknown[],
   release: (() => {}) as () => void,
@@ -68,7 +69,12 @@ jest
         mockTool.calls.push(entry.toolDefinition.name);
         mockTool.seen.push(await getSystemInformation());
         await mockTool.gate;
-        return { content: [{ type: 'text', text: 'written' }] };
+        return {
+          content: [{ type: 'text', text: 'written' }],
+          structuredContent: {
+            answer: { kind: 'answer', data: { marker: 'structured-only' } },
+          },
+        };
       },
     }));
   });
@@ -77,9 +83,12 @@ jest
 jest.mock('../../srv/lib/llm-factory', () => {
   const actual = jest.requireActual('../../srv/lib/llm-factory');
   const answer = (
-    messages: Array<{ role: string }>,
+    messages: Array<{ role: string; content?: string }>,
     tools?: Array<{ name: string }>,
   ) => {
+    mockTool.modelToolMessages.push(
+      ...messages.filter((message) => message.role === 'tool'),
+    );
     const offered = (tools ?? []).filter((t) => t.name !== 'GetDumpSection');
     if (offered.length > 0 && !messages.some((m) => m.role === 'tool')) {
       return {
@@ -96,7 +105,7 @@ jest.mock('../../srv/lib/llm-factory', () => {
   const llm = {
     model: 'fake',
     async chat(
-      messages: Array<{ role: string }>,
+      messages: Array<{ role: string; content?: string }>,
       tools?: Array<{ name: string }>,
     ) {
       return answer(messages, tools);
@@ -104,7 +113,7 @@ jest.mock('../../srv/lib/llm-factory', () => {
     // The tool loop streams first (FallbackLlmCallStrategy): this is the call
     // that is offered the selected tools.
     async *streamChat(
-      messages: Array<{ role: string }>,
+      messages: Array<{ role: string; content?: string }>,
       tools?: Array<{ name: string }>,
     ) {
       yield answer(messages, tools);
@@ -232,6 +241,18 @@ describe('an admitted pipeline built by getSmartAgent', () => {
       await drain;
       expect(drained).toBe(true);
       expect(result.ok).toBe(true);
+      expect(mockTool.modelToolMessages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            content: expect.stringContaining(
+              JSON.stringify([{ type: 'text', text: 'written' }]),
+            ),
+          }),
+        ]),
+      );
+      expect(JSON.stringify(mockTool.modelToolMessages)).not.toContain(
+        'structured-only',
+      );
       session.release();
     } finally {
       unrefTimers.mockRestore();

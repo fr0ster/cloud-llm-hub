@@ -1,4 +1,8 @@
-import type { HandlerEntry } from '@mcp-abap-adt/lib/handlers';
+import { handlerSystemDefinition } from '@mcp-abap-adt/lib/compact-shared';
+import {
+  type HandlerEntry,
+  outputJsonSchema,
+} from '@mcp-abap-adt/lib/handlers';
 import {
   InMemoryRag,
   type RagResult,
@@ -75,32 +79,51 @@ it('builds concise summaries and typed arguments, including nested union argumen
   ).toHaveLength(2);
 });
 
-it('uses the library listing descriptors and supplements them with verified hub notes', () => {
-  const search = buildToolCard(entry('SearchObject'));
-  expect(search.answer).toContain('Terse TSV');
-  expect(search.answer).toContain('Columns:');
-  const whereUsed = buildToolCard(entry('GetWhereUsed')).answer;
-  for (const words of [
-    '# total',
-    'type, name, element, uri, usage',
-    '# package',
-    '# in CLAS/OC',
-    'empty type AND name',
-  ])
-    expect(whereUsed).toContain(words);
-  expect(buildToolCard(entry('GetPackageContents')).answer).toContain(
-    '# asked',
-  );
-  expect(buildToolCard(entry('GetObjectOutline')).answer).toContain(
-    'first_line',
-  );
-  expect(buildToolCard(entry('GetSourcePart')).answer).toContain('source_hash');
-  expect(buildToolCard(entry('GetTable')).answer).toContain(
-    '{success, table_name',
-  );
-  expect(buildToolCard(entry('GetClass')).answer).toContain(
-    '{success, class_name',
-  );
+it.each([
+  'GetWhereUsed',
+  'GetPackageContents',
+  'SearchObject',
+  'GetObjectsByType',
+  'GetTable',
+  'GetClass',
+  'GetObjectOutline',
+  'GetSourcePart',
+])(
+  'publishes the library output schema for %s instead of legacy text notes',
+  (name) => {
+    const tool = entry(name);
+    const schema = tool.toolDefinition.outputSchema;
+    if (!schema) throw new Error(`Missing output schema for ${name}`);
+    expect(buildToolCard(tool)).toMatchObject({
+      structured: outputJsonSchema(schema),
+      answer:
+        'In a script, read structuredContent: answer.kind identifies the answer and answer.data holds its data when present.' +
+        (name === 'GetObjectOutline'
+          ? ' For view parts, use the returned ref or address as GetSourcePart targets.'
+          : ''),
+    });
+  },
+);
+
+it('preserves the published compact output schema including mixed routes', () => {
+  const definition = handlerSystemDefinition();
+  const schema = definition.outputSchema;
+  if (!schema) throw new Error('Missing compact output schema');
+  const card = buildToolCard({
+    ...entry('SearchObject'),
+    toolDefinition: { name: 'HandlerSystem', ...definition },
+  });
+  expect(card.structured).toEqual(outputJsonSchema(schema));
+  expect(JSON.stringify(card.structured)).toContain('unstructured');
+});
+
+it('keeps listing descriptors and text notes for tools without an output schema', () => {
+  const tree = buildToolCard(entry('GetPackageTree'));
+  expect(tree).not.toHaveProperty('structured');
+  expect(tree.answer).toContain('Terse TSV');
+  expect(tree.answer).toContain('Columns:');
+  expect(tree.answer).toContain('# asked');
+  expect(buildToolCard(entry('GetSqlQuery')).answer).toContain('total_rows');
 });
 
 it('filters direct permissions, agent read policy, and actual library script eligibility', () => {
@@ -195,6 +218,9 @@ it('dispatches on the embedded adapter without a connection and ranks only eligi
   expect(listed.value.map(({ name }) => name)).toEqual(
     expect.arrayContaining(['RunScript', 'FindTools']),
   );
+  expect(
+    listed.value.find(({ name }) => name === 'RunScript')?.description,
+  ).toContain('structuredContent');
   const resultNames = async () => {
     const result = await adapter.callTool('FindTools', { query: 'read class' });
     if (!result.ok) throw result.error;
@@ -345,6 +371,11 @@ it('cards for the installed script-callable reader catalogue are serializable', 
       const card = buildToolCard(entry);
       expect(card.name).toBe(entry.toolDefinition.name);
       expect(card.answer).not.toBe('');
+      expect(card.structured).toEqual(
+        entry.toolDefinition.outputSchema
+          ? outputJsonSchema(entry.toolDefinition.outputSchema)
+          : undefined,
+      );
       expect(() => JSON.stringify(card)).not.toThrow();
     }
   }

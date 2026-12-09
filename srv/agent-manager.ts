@@ -3304,6 +3304,8 @@ export async function buildEmbeddedMcpAdapter(
         });
       return list;
     },
+    // The embedded wrapper projects the result to content and isError for the
+    // model. Scripts dispatch through their state binding, retaining both channels.
     callToolHandler: async (name, args) => invokeEmbeddedTool(name, args),
   });
 

@@ -79,6 +79,18 @@ test.each([0, 5, 6])(
     expect(capToolResult(result, cap).result).toBe(result);
   },
 );
+test('counts only the legacy content when the handler also provides structuredContent', () => {
+  const result = {
+    content: [{ type: 'text', text: 'legacy' }],
+    structuredContent: {
+      answer: { kind: 'answer', data: { marker: 'structured-only' } },
+    },
+  };
+  expect(
+    capToolResult(result, JSON.stringify(result.content).length, 'SearchObject')
+      .result,
+  ).toBe(result);
+});
 test.each([{ data: 'abcdef' }, [{ type: 'text', text: 'abcdef' }]])(
   'caps the exact serialized content seen by the installed model loop',
   (content) => {

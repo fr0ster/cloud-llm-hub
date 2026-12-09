@@ -1,25 +1,15 @@
 import { dirname, join } from 'node:path';
-import type {
-  HandlerEntry,
-  ToolArgs,
-  ToolResultLike,
+import {
+  type HandlerEntry,
+  outputJsonSchema,
+  scriptEligible,
+  type ToolArgs,
+  type ToolResultLike,
 } from '@mcp-abap-adt/lib/handlers';
+import { readOnlyToolNames } from '@mcp-abap-adt/lib/tool-set';
 import { z } from 'zod';
 
 const libDist = dirname(require.resolve('@mcp-abap-adt/lib'));
-
-// Eligibility is the same library predicate used by the script dispatcher.
-// The installed library does not expose this module as a package subpath.
-const {
-  scriptEligible,
-}: {
-  scriptEligible(entry: HandlerEntry): boolean;
-} = require(join(libDist, 'lib/scriptRuns/eligibility.js'));
-const {
-  readOnlyToolNames,
-}: {
-  readOnlyToolNames(): ReadonlySet<string>;
-} = require(join(libDist, 'lib/toolSet.js'));
 
 export const findToolsDefinition = {
   name: 'FindTools',
@@ -62,6 +52,14 @@ interface ArgumentCard {
   properties?: ArgumentCard[];
   items?: Omit<ArgumentCard, 'name' | 'required'>;
   alternatives?: Omit<ArgumentCard, 'name' | 'required'>[];
+}
+
+interface ToolCard {
+  name: string;
+  summary: string;
+  arguments: ArgumentCard[];
+  answer: string;
+  structured?: ReturnType<typeof outputJsonSchema>;
 }
 
 function firstSentence(text: string): string {
@@ -107,10 +105,10 @@ function argumentsOf(schema: ArgumentSchema): ArgumentCard[] {
   );
 }
 
-// The library exports listing shapes from individual handlers, rather than
-// through HandlerEntry. Read these actual descriptors, never infer columns
-// from the tool name. Extra notes describe conditional/grouped semantics
-// which the descriptors themselves do not express.
+// For tools without an output schema, the library still exposes listing shapes
+// only in individual handler modules. Read these actual descriptors, never
+// infer columns from the tool name. Extra notes describe conditional/grouped
+// semantics which the descriptors themselves do not express.
 interface ListingShape {
   kind: string;
   list: string;
@@ -178,10 +176,6 @@ const listingDescriptors: Record<string, [string, string, string?]> = {
     'handlers/system/readonly/handleRuntimeListFeeds.js',
     'FEED_SCHEMAS',
     'FEED_HEADS',
-  ],
-  SearchObject: [
-    'handlers/search/readonly/handleSearchObject.js',
-    'SEARCH_HITS_LISTS',
   ],
   DescribeByList: [
     'handlers/system/readonly/handleDescribeByList.js',
@@ -271,24 +265,6 @@ const listingDescriptors: Record<string, [string, string, string?]> = {
 
 function libraryAnswer(name: string): string | undefined {
   switch (name) {
-    case 'GetWhereUsed': {
-      const lib: {
-        WHERE_USED_LISTS: Lists;
-        WHERE_USED_CODE_LISTS: Lists;
-        WHERE_USED_HEADS: HeadShape[];
-      } = require(
-        join(libDist, 'handlers/system/readonly/handleGetWhereUsed.js'),
-      );
-      return `${listingAnswer(lib.WHERE_USED_LISTS, lib.WHERE_USED_HEADS)} With in_object: ${listingAnswer(lib.WHERE_USED_CODE_LISTS)}`;
-    }
-    case 'GetPackageContents': {
-      const lib: {
-        CONTENTS_LISTS: { bare: Lists; described: Lists };
-      } = require(
-        join(libDist, 'handlers/package/readonly/handleGetPackageContents.js'),
-      );
-      return `${listingAnswer(lib.CONTENTS_LISTS.bare)} With include_descriptions: ${listingAnswer(lib.CONTENTS_LISTS.described)}`;
-    }
     case 'GetPackageTree': {
       const lib: {
         PACKAGE_TREE_LISTS: { bare: Lists; described: Lists };
@@ -296,15 +272,6 @@ function libraryAnswer(name: string): string | undefined {
         join(libDist, 'handlers/system/high/handleGetPackageTree.js'),
       );
       return `${listingAnswer(lib.PACKAGE_TREE_LISTS.bare)} With include_descriptions: ${listingAnswer(lib.PACKAGE_TREE_LISTS.described)}`;
-    }
-    case 'GetObjectsByType': {
-      const lib: {
-        OBJECTS_BY_TYPE_LISTS: { described: Lists; bare: Lists };
-        OBJECTS_BY_TYPE_HEADS: HeadShape[];
-      } = require(
-        join(libDist, 'handlers/search/readonly/handleGetObjectsByType.js'),
-      );
-      return `${listingAnswer(lib.OBJECTS_BY_TYPE_LISTS.described, lib.OBJECTS_BY_TYPE_HEADS)} Without short descriptions: ${listingAnswer(lib.OBJECTS_BY_TYPE_LISTS.bare)}`;
     }
     case 'SearchSource': {
       const lib: {
@@ -335,45 +302,45 @@ function libraryAnswer(name: string): string | undefined {
   }
 }
 
-const sourceAnswer = (nameField: string) =>
-  `JSON: source (default) {success, ${nameField}, version, part, source}; source is text, with start_line, end_line, line_count (whole source) when a range is requested. metadata: {success, ${nameField}, part, metadata} (raw metadata document). size: {success, ${nameField}, version, part, source (URI), bytes, lines, source_hash, etag?}.`;
-
 // Both data readers use DATA_ANSWERS in handleGetSqlQuery.js.
 const dataAnswer =
   "Terse TSV: header names are the selected table/query columns, one row per record; # total_rows is SAP's selection count when reported; # rows states how many were listed and what cut them. Medium JSON: sql_query, row_number, execution_time, total_rows, rows_listed, cut_by?, columns (with type and description), rows. Full adds document.";
 const answerNotes: Record<string, string> = {
   WriteScript:
     'JSON {uri, kind: "script", scope: "session", mime_type, bytes}. Pass uri as script_uri to RunScript with args for each run.',
-  GetWhereUsed:
-    'The # total N line counts references SAP counts, not distinct objects or returned rows. # package X groups usages. Typed rows have type, name, element, uri, usage. # in CLAS/OC <name> introduces a class object (type CLAS/OC): following member rows have empty type AND name; inherit both from the # in line. Other object types can also have # in groups. With in_object, # in_object reports the usage count and # no_snippet_sent reports missing source lines; medium JSON has total_references, result_description, references. Multiple objects use separate # object TYPE NAME sections, with # error on failures.',
-  GetPackageContents:
-    'Rows are under # package X; tech_name is populated only when different, uri when name is empty. Multiple requested packages are in # asked sections; failed walks have # error lines. Medium JSON rows have name, type, package_name, description?, tech_name?, uri? (nameless), not_loaded?; an object array for one package, or an array of {package_name, objects} / {package_name, error} for several.',
-  GetObjectOutline:
-    'Default terse TSV: # object TYPE NAME, # source URI; indented rows name, type, visibility, line, source (only when different). Medium JSON has success, object_type, object_name, version, outline (recursive component tree with links and children). view: parts returns JSON with success, object_type, object_name, version, view, elements (type, name, scope, include, readable, first_line?, last_line?, informational?, address?, ref?, interface?, address_refusal?) and interfaces (id, kind, include, first_line, last_line, text, shares? or failure fields); use ref or address as GetSourcePart targets. view: kinds returns JSON with kinds [{type,count}] and includes [{include,count}].',
-  GetSourcePart:
-    'JSON {success, object_type, object_name, function_group?, version, parts}. Each parts entry is {kind:"part", address, include, text, first_line, last_line, line_count, start_line?, end_line?, shares, source_hash, etag?}; per-target failures have kind "refusal" with code and payload, or "sap" with failure fields.',
   GetPackage:
     'Medium and full JSON: {success, package_name, version, part, metadata} with metadata.sub_packages entries.',
   GetPackageTree:
     'Root is the package row, followed by each node at its depth. Multiple packages are grouped by # asked, with # error on failures. Medium JSON is a tree with name, type, tech_name?, uri?, description?, not_loaded?, children?.',
   GetObjectInfo:
     'Terse TSV tree: type, name, description, package, then child rows at their depth; multi-object calls have # asked and # error lines. Medium and full are JSON trees.',
-  GetTable: sourceAnswer('table_name'),
   GetTableContents: dataAnswer,
   GetSqlQuery: dataAnswer,
-  GetClass: sourceAnswer('class_name'),
 };
 
-export function buildToolCard(entry: HandlerEntry) {
-  const { name, description, inputSchema } = entry.toolDefinition;
+export function buildToolCard(entry: HandlerEntry): ToolCard {
+  const { name, description, inputSchema, outputSchema } = entry.toolDefinition;
   const schema: ArgumentSchema = z.toJSONSchema(inputSchema, { io: 'input' });
+  const card = {
+    name,
+    summary: firstSentence(description),
+    arguments: argumentsOf(schema),
+  };
+  if (outputSchema)
+    return {
+      ...card,
+      structured: outputJsonSchema(outputSchema),
+      answer:
+        'In a script, read structuredContent: answer.kind identifies the answer and answer.data holds its data when present.' +
+        (name === 'GetObjectOutline'
+          ? ' For view parts, use the returned ref or address as GetSourcePart targets.'
+          : ''),
+    };
   const answer = [libraryAnswer(name), answerNotes[name]]
     .filter(Boolean)
     .join(' ');
   return {
-    name,
-    summary: firstSentence(description),
-    arguments: argumentsOf(schema),
+    ...card,
     answer:
       answer ||
       'No detailed answer shape is published. ' +

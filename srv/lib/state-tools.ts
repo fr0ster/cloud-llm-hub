@@ -1,7 +1,7 @@
 /**
  * The library's stateful tools in the hub: script runs (RunScript,
  * GetScriptRun, StopScript) and session resources (WriteResource, WriteScript,
- * ReadResource, ListResources, DiscardResource), `@mcp-abap-adt/lib` 26.5.8.
+ * ReadResource, ListResources, DiscardResource), `@mcp-abap-adt/lib` 26.5.9.
  *
  * Every piece of state they keep belongs to a library long session. The hub
  * gives each of its own long sessions one library session per SAP system and
@@ -288,7 +288,9 @@ function jsonSchema(inputSchema: z.ZodObject) {
 }
 
 /** The stateful tools as the hub lists them: none where scripts cannot run. */
-export function stateToolDocs(): ToolDocInput[] {
+export function stateToolDocs(options?: {
+  forRetrieval?: boolean;
+}): ToolDocInput[] {
   const registry = stateKeys();
   const owner = hubScriptRunOwner();
   if (!owner || !registry) return [];
@@ -309,5 +311,19 @@ export function stateToolDocs(): ToolDocInput[] {
       }));
     void exporter.endSession(entries);
   }
-  return docs;
+  // Return the stable retrieval text to the corpus builder: the new result
+  // channel changes how to consume an answer, not which tool to select.
+  // The live tool descriptions must not instruct scripts to parse structured answers.
+  if (options?.forRetrieval) return docs;
+  return docs.map((doc) =>
+    doc.name === 'RunScript'
+      ? {
+          ...doc,
+          description: (doc.description ?? '').replace(
+            "mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields;",
+            "mcp.call resolves to the tool's result { content, structuredContent?, isError? }: read structuredContent (answer.kind and answer.data when present) for tools that provide it; parse the text of content (JSON or TSV) only when there is no structured answer;",
+          ),
+        }
+      : doc,
+  );
 }

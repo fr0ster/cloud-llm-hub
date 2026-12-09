@@ -160,6 +160,7 @@ test('the executor seed guides script-first workflows and resource handoffs', as
     'save each unit (object, member or group) with WriteResource',
     'return a registry instead of the data',
     'A count in the answer is a number the script counted from rows, never an estimate',
+    'A tool whose FindTools card has structured answers structuredContent: read its fields (answer.data: items with object_type, object_name, package, role result|container, totals; source parts with include, first_line, last_line, source_hash) instead of parsing content; parse content (JSON or TSV) only for tools without it.',
     'save the raw text of every SAP tool answer with WriteResource (kind transfer) before parsing it',
     'run a script that reads the saved answer with ReadResource instead of calling the SAP tool again.',
     'When a script fails, read the error and fix that script; do not switch to direct calls, guessed names or starting over.',
