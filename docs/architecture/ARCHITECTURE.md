@@ -1385,8 +1385,9 @@ All destination-based connections use `executeHttpRequest` from `@sap-cloud-sdk/
 
 The hub discovers the library's session state tools from their metadata:
 RunScript, GetScriptRun, StopScript, WriteResource, WriteScript, ReadResource,
-ListResources and DiscardResource. These are read-only with respect to SAP
-and remain available to permitted workers independently of retrieval relevance.
+ListResources and DiscardResource. They do not change SAP themselves (a
+script run by RunScript changes SAP only through the tools its caller may call
+directly) and remain available to permitted workers independently of retrieval relevance.
 WriteScript saves a QuickJS program as a session script resource; RunScript
 takes its `script_uri` and per-run `args` so the source need not be resent.
 The state belongs to the hub session and SAP principal and ends with the session.

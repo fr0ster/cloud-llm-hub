@@ -806,7 +806,9 @@ described above. For a multi-model tool result, use the entries in `usage.models
 
 **Session script and resource tools.** RunScript, GetScriptRun, StopScript,
 WriteResource, WriteScript, ReadResource, ListResources and DiscardResource
-require an open hub session and are read-only with respect to SAP. WriteScript
+require an open hub session. They do not change SAP themselves; a script run
+by RunScript changes SAP only through the tools its caller may call directly.
+WriteScript
 takes `{ "script": "return args.value;" }` and returns the script resource
 reference (`uri`, `kind: "script"`, `scope: "session"`, `mime_type`, `bytes`).
 Save a reusable program once and call RunScript with `script_uri` and `args`
