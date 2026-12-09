@@ -149,7 +149,7 @@ test('the executor seed guides script-first workflows and resource handoffs', as
     ({ id }) => id === 'executor',
   );
   for (const instruction of [
-    'Carry out a step with one script that composes the tool calls it needs',
+    'Carry out the reading and analysis in a step with one read-only script that composes the tool calls it needs',
     'A list, a where-used result or a class source can be large: get it inside a script, never directly.',
     'First, list the sub-tasks the step needs',
     'Second, call FindTools for each sub-task and take the tool, its arguments and its answer shape from the cards; a script may call any tool FindTools returns.',
@@ -163,10 +163,13 @@ test('the executor seed guides script-first workflows and resource handoffs', as
     'A tool whose FindTools card has structured answers structuredContent: read its fields (answer.data: items with object_type, object_name, package, role result|container, totals; source parts with include, first_line, last_line, source_hash) instead of parsing content; parse content (JSON or TSV) only for tools without it.',
     'save the raw text of every SAP tool answer with WriteResource (kind transfer) before parsing it',
     'run a script that reads the saved answer with ReadResource instead of calling the SAP tool again.',
-    'When a script fails, read the error and fix that script; do not switch to direct calls, guessed names or starting over.',
+    'When a read script fails, read the error and fix that script; do not switch to direct read calls, guessed names or starting over.',
     'Then read only the resources the answer needs and return references and summaries, never whole sources or full lists.',
   ])
     expect(executor?.text).toContain(instruction);
+  expect(executor?.text).toContain(
+    'Make authorized changes (create, update, activate, UpdateSourcePart, transport) with direct tool calls, not scripts.',
+  );
 });
 
 test.each([

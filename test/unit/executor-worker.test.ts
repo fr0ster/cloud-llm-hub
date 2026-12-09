@@ -197,33 +197,38 @@ describe('buildExecutorWorker', () => {
     expect(worker.capabilities).toEqual({ contextPolicy: 'optional' });
   });
 
-  it('keeps the initial tool selection for workers and leaves coordinator reselection unchanged', async () => {
-    await buildExecutorWorker(cancellationMcp, cancellationRag, config);
-    expect(SmartAgentBuilder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agent: expect.objectContaining({ toolReselectPerIteration: false }),
-      }),
-    );
-    expect(withToolReselection).toHaveBeenCalledWith(false);
-    expect(withToolReselection).not.toHaveBeenCalledWith(true);
-    jest.clearAllMocks();
-    await configureDestinationAgentBuilder(
-      cancellationMcp,
-      cancellationRag,
-      config,
-      {
-        skipSkills: true,
-        skipRetrieval: true,
-        limitRole: 'coordinator',
-      },
-    );
-    expect(SmartAgentBuilder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agent: expect.objectContaining({ toolReselectPerIteration: true }),
-      }),
-    );
-    expect(withToolReselection).toHaveBeenCalledWith(true);
-  });
+  it.each([
+    { role: 'executor', limitRole: 'executor', reselect: false },
+    { role: 'analyst', limitRole: 'executor', reselect: true },
+    { role: 'custom-worker', limitRole: 'executor', reselect: true },
+    { role: 'checker', limitRole: 'checker', reselect: true },
+    { role: undefined, limitRole: 'coordinator', reselect: true },
+    { role: undefined, limitRole: 'executor', reselect: true },
+  ] as const)(
+    'sets tool reselection to $reselect for role=$role, limitRole=$limitRole',
+    async ({ role, limitRole, reselect }) => {
+      await configureDestinationAgentBuilder(
+        cancellationMcp,
+        cancellationRag,
+        config,
+        {
+          skipSkills: true,
+          skipRetrieval: true,
+          role,
+          limitRole,
+        },
+      );
+      expect(SmartAgentBuilder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agent: expect.objectContaining({
+            toolReselectPerIteration: reselect,
+          }),
+        }),
+      );
+      expect(withToolReselection).toHaveBeenCalledTimes(1);
+      expect(withToolReselection).toHaveBeenCalledWith(reselect);
+    },
+  );
 
   it('installs no tool-result cache — the MCP server owns caching', async () => {
     await buildExecutorWorker({} as never, {} as never, config);

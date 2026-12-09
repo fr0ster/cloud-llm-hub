@@ -1,11 +1,13 @@
 import {
   type ILlm,
+  type IRag,
   LlmError,
   MODEL_CONTEXT_EXCEEDED,
   QueryEmbedding,
   TextOnlyEmbedding,
 } from '@mcp-abap-adt/llm-agent';
 import { ExpositionFilteringRag } from '../../srv/agent-manager';
+import { deniedToolCount } from '../../srv/lib/access-restrictions';
 import {
   createCallRegister,
   runWithAdmission,
@@ -59,7 +61,7 @@ describe('ToolQueryAnalyzer', () => {
     [{ text: 'Read table', writes: 'false' }],
     [{ text: 'Read table' }],
   ])(
-    'falls back to the translated step for invalid subtasks %j',
+    'preserves the translated step without subtasks for invalid subtasks %j',
     async (invalidSubtasks) => {
       const chat = jest
         .fn<ReturnType<ILlm['chat']>, Parameters<ILlm['chat']>>()
@@ -80,7 +82,7 @@ describe('ToolQueryAnalyzer', () => {
         text: translated,
         needsAbapSystem: true,
         writes: true,
-        subtasks: [{ text: translated, writes: true }],
+        subtasks: [],
       });
       await analyzer.analyze(original);
       expect(chat).toHaveBeenCalledTimes(1);
@@ -209,7 +211,7 @@ describe('ToolQueryAnalyzer', () => {
       text: translated,
       writes: false,
       needsAbapSystem: true,
-      subtasks: [{ text: translated, writes: false }],
+      subtasks: [],
     });
     expect(chat).toHaveBeenCalledTimes(1);
   });
@@ -236,20 +238,20 @@ describe('ToolQueryAnalyzer', () => {
         text: translated,
         needsAbapSystem: true,
         writes: false,
-        subtasks: [{ text: translated, writes: false }],
+        subtasks: [],
       },
       {
         text: translated,
         needsAbapSystem: true,
         writes: false,
-        subtasks: [{ text: translated, writes: false }],
+        subtasks: [],
       },
     ]);
     expect(await translator.analyze(original)).toEqual({
       text: translated,
       writes: false,
       needsAbapSystem: true,
-      subtasks: [{ text: translated, writes: false }],
+      subtasks: [],
     });
     expect(chat).toHaveBeenCalledTimes(1);
   });
@@ -296,7 +298,7 @@ describe('ToolQueryAnalyzer', () => {
       text: translated,
       writes: false,
       needsAbapSystem: true,
-      subtasks: [{ text: translated, writes: false }],
+      subtasks: [],
     });
     expect(chat).toHaveBeenCalledTimes(2);
   });
@@ -325,7 +327,7 @@ describe('ToolQueryAnalyzer', () => {
       text: translated,
       writes: false,
       needsAbapSystem: true,
-      subtasks: [{ text: translated, writes: false }],
+      subtasks: [],
     });
     expect(factory).toHaveBeenCalledTimes(2);
   });
@@ -356,6 +358,82 @@ describe('tool-only query translation', () => {
   const store = () => ({
     query: jest.fn().mockResolvedValue({ ok: true, value: [] }),
   });
+
+  it.each([
+    {
+      kind: 'whole query',
+      subtasks: undefined,
+      texts: [translated],
+      readerK: 5,
+      writerK: 2,
+    },
+    {
+      kind: 'subtasks',
+      subtasks: [
+        { text: 'Read the table', writes: false },
+        { text: 'Create the domain', writes: true },
+      ],
+      texts: ['Read the table', 'Create the domain'],
+      readerK: 2,
+      writerK: 1,
+    },
+  ])(
+    'searches reader and writer collections at $kind depth',
+    async ({ subtasks, texts, readerK, writerK }) => {
+      const corpus = () => ({
+        query: jest
+          .fn<ReturnType<IRag['query']>, Parameters<IRag['query']>>()
+          .mockResolvedValue({ ok: true, value: [] }),
+        healthCheck: async () => ({ ok: true as const, value: undefined }),
+        getById: async () => ({ ok: true as const, value: null }),
+      });
+      const reader = corpus();
+      const writer = corpus();
+      const chat = jest.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          content: JSON.stringify({
+            translation: translated,
+            needsAbapSystem: true,
+            writes: true,
+            subtasks,
+          }),
+        },
+      });
+      const rag = new ExpositionFilteringRag(
+        reader,
+        writer,
+        undefined,
+        0,
+        new ToolQueryAnalyzer({ chat, streamChat: jest.fn() }),
+        undefined,
+        'classifier',
+        'smart',
+        5,
+        2,
+        'step-kind',
+        'in-memory',
+        undefined,
+        2,
+        1,
+      );
+      const result = await rag.query(new TextOnlyEmbedding(original), 10, {
+        ragFilter: { exposition: ['high'] },
+      });
+      expect(result.ok).toBe(true);
+      for (const [backend, k] of [
+        [reader, readerK],
+        [writer, writerK],
+      ] as const) {
+        expect(
+          backend.query.mock.calls.map(([embedding, depth]) => [
+            embedding.text,
+            depth,
+          ]),
+        ).toEqual(texts.map((text) => [text, k * 3 + deniedToolCount()]));
+      }
+    },
+  );
 
   it.each([false, true])(
     'translates every tool collection and preserves history and collection text (embedder: %s)',
@@ -581,7 +659,7 @@ test('a session waiting on a 429 retry does not hold another session query', asy
       text: 'Read table',
       writes: false,
       needsAbapSystem: true,
-      subtasks: [{ text: 'Read table', writes: false }],
+      subtasks: [],
     });
     expect(scopes).toEqual([a.quotaScope, b.quotaScope]);
     await analyzer.analyze('Read table');

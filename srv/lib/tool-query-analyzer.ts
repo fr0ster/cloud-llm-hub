@@ -214,11 +214,7 @@ export class ToolQueryAnalyzer {
           text: parsed.translation,
           needsAbapSystem: parsed.needsAbapSystem,
           writes: parsed.writes,
-          subtasks: parsed.needsAbapSystem
-            ? (parsed.subtasks ?? [
-                { text: parsed.translation, writes: parsed.writes },
-              ])
-            : [],
+          subtasks: parsed.needsAbapSystem ? (parsed.subtasks ?? []) : [],
         },
         valid: true,
       };

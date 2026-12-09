@@ -3463,6 +3463,10 @@ function destinationToolCandidateAllowed(
 const SESSION_HISTORY_GUIDANCE =
   "Relevant History is a selection of this session's turns by relevance and recency, shown oldest first with times. When statements in it conflict, the newer one takes priority. For questions about the whole conversation (what was asked first, everything we did, or a summary), read the full history in order using session_history_read, following next until absent.";
 
+function shouldReselectTools(role?: string): boolean {
+  return role !== 'executor';
+}
+
 /**
  * Shared builder configuration for destination-bound SmartAgents — the tool
  * loop, tool RAG, skills pool, MCP tools, and resilience/caching knobs common
@@ -3523,9 +3527,8 @@ export async function configureDestinationAgentBuilder(
         config.agent.historyRecencyWindow,
       ),
       refreshToolsPerIteration: false,
-      // Workers keep the initial subtask selection; use FindTools for recovery.
-      // The coordinator's tool-loop configuration is unchanged.
-      toolReselectPerIteration: opts?.limitRole === 'coordinator',
+      // Only the executor profile uses FindTools instead of reselection.
+      toolReselectPerIteration: shouldReselectTools(opts?.role),
       ragQueryK: config.agent.ragQueryK,
       // Disable classifier — all input treated as action. Ensures tool search always runs.
       classificationEnabled: false,
@@ -3624,7 +3627,7 @@ export async function configureDestinationAgentBuilder(
     // Without classifier, RAG query + tool selection always runs.
     .withLlmCallStrategy(new FallbackLlmCallStrategy())
     .withToolSelectionStrategy(dialogueResultToolSelection)
-    .withToolReselection(opts?.limitRole === 'coordinator')
+    .withToolReselection(shouldReselectTools(opts?.role))
     // No tool-result cache. The one this used to install was keyed by tool name
     // and arguments alone and shared by every caller of the destination, so a
     // hit handed one user another's result past assertToolAllowed and their own
