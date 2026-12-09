@@ -1,7 +1,15 @@
 // What a script may call (the policy of state-tools.ts), on the library's
 // real handler groups.
+import {
+  assertAccessAllowed,
+  loadAccessRestrictions,
+  resetAccessPolicyForTest,
+} from '../../srv/lib/access-restrictions';
 import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
-import { policyHandlerRegistry } from '../../srv/lib/raw-handler-registry';
+import {
+  policyHandlerRegistry,
+  scriptAllowedToolNames,
+} from '../../srv/lib/raw-handler-registry';
 import { stateToolNames } from '../../srv/lib/state-tool-names';
 import { assertToolAllowed } from '../../srv/lib/tool-authorization';
 import { buildRawToolExpositionMap } from '../../srv/lib/tool-exposition-map';
@@ -65,6 +73,26 @@ test('a reader on plain MCP may list and call the stateful tools', (): void => {
     expect(() =>
       assertToolAllowed(name, map.get(name), ['readonly', 'search']),
     ).not.toThrow();
+  const exposition = ['readonly', 'search'] as const;
+  const scriptNames = () =>
+    scriptAllowedToolNames(
+      [...exposition],
+      (name) => {
+        assertToolAllowed(name, map.get(name), exposition);
+        assertAccessAllowed(name);
+      },
+      'onprem',
+    );
+  expect([...scriptNames()]).toEqual(expect.arrayContaining(names));
+  try {
+    resetAccessPolicyForTest(
+      loadAccessRestrictions({ MCP_DENY_ACTIONS: 'WriteResource' }, []),
+    );
+    expect(scriptNames().has('WriteResource')).toBe(false);
+    expect(scriptNames().has('ReadResource')).toBe(true);
+  } finally {
+    resetAccessPolicyForTest();
+  }
 });
 
 test('a reader on plain MCP: its scripts reach nothing its direct calls cannot', (): void => {

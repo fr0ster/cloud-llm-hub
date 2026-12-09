@@ -222,15 +222,17 @@ it('filters direct permissions, the script policy, and actual library script eli
   ).toEqual(['GetClass']);
 });
 
-it('discovers WriteScript as an eligible session resource, subject to direct restrictions', () => {
+it('discovers WriteScript only when both the script policy and direct restrictions allow it', () => {
   const writeScript = entry('WriteScript');
   expect(writeScript.scriptResource).toBe(true);
-  expect(scriptToolCandidates([writeScript], new Set(), () => true)).toEqual([
+  const allowed = new Set(['WriteScript']);
+  expect(scriptToolCandidates([writeScript], allowed, () => true)).toEqual([
     writeScript,
   ]);
-  expect(scriptToolCandidates([writeScript], new Set(), () => false)).toEqual(
+  expect(scriptToolCandidates([writeScript], new Set(), () => true)).toEqual(
     [],
   );
+  expect(scriptToolCandidates([writeScript], allowed, () => false)).toEqual([]);
   const card = buildToolCard(writeScript);
   expect(card.arguments).toEqual([
     expect.objectContaining({ name: 'script', type: 'string', required: true }),
@@ -251,13 +253,16 @@ it('validates the input and returns cards as JSON text without calling SAP', asy
   );
 });
 
-it('dispatches on the embedded adapter without a connection and ranks only eligible permitted results', async () => {
+it('without a connection, ranks only eligible permitted tools served on every system type and returns base cards', async () => {
   const inner = new InMemoryRag();
   for (const name of [
     'GetClass',
     'GetTable',
     'GetSourcePart',
     'CreateReadEnvelope',
+    'WriteScript',
+    'ReadResource',
+    'ListResources',
   ]) {
     await inner.writer().upsertRaw(`tool:${name}`, 'read class', {
       exposition: 'readonly',
@@ -311,12 +316,13 @@ it('dispatches on the embedded adapter without a connection and ranks only eligi
     const cards = z
       .array(z.object({ name: z.string() }))
       .parse(JSON.parse(text));
-    expect(cards.map(({ name }) => name)).toEqual(['GetClass']);
+    expect(cards.map(({ name }) => name)).toEqual(['WriteScript']);
+    expect(text).toBe(JSON.stringify([buildToolCard(entry('WriteScript'))]));
     return cards;
   };
   try {
     resetAccessPolicyForTest(
-      loadAccessRestrictions({ MCP_DENY_ACTIONS: 'GetTable' }, []),
+      loadAccessRestrictions({ MCP_DENY_ACTIONS: 'ReadResource' }, []),
     );
     await runWithCallerExposition(['readonly'], () =>
       runWithProfileTools(
@@ -327,6 +333,8 @@ it('dispatches on the embedded adapter without a connection and ranks only eligi
           'GetTable',
           'CreateReadEnvelope',
           'CreateClass',
+          'WriteScript',
+          'ReadResource',
         ]),
         resultNames,
       ),
@@ -479,13 +487,27 @@ it('uses the reader and writer k on ranked hits without injecting companions', a
 });
 
 it('offers only the tools served on the system type', () => {
-  const names = (systemType: 'onprem' | 'cloud') =>
+  const names = (systemType: SapEnvironment) =>
     scriptCatalogue(systemType)
       .filter((entry) => servedOn(entry, systemType))
       .map(({ toolDefinition }) => toolDefinition.name);
   expect(names('onprem')).toContain('ActivateProgram');
   expect(names('cloud')).not.toContain('ActivateProgram');
   expect(names('cloud')).toContain('CreateClass');
+  expect(names('legacy')).not.toContain('GetClass');
+  expect(names('legacy')).not.toContain('CreateClass');
+  expect(names('legacy')).toContain('WriteScript');
+});
+
+it('checks available_in even when the on-premise variant serves the tool', () => {
+  for (const name of ['GetClass', 'CreateClass']) {
+    const tool = entry(name);
+    expect(servedOn(tool, 'onprem')).toBe(true);
+    expect(servedOn(tool, 'cloud')).toBe(true);
+    expect(servedOn(tool, 'legacy')).toBe(false);
+    expect(servedOn(tool)).toBe(false);
+  }
+  expect(servedOn(entry('WriteScript'))).toBe(true);
 });
 
 it('cards for the installed script-callable catalogue are serializable', () => {

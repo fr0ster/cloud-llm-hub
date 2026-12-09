@@ -13,9 +13,8 @@
  *
  * What a script may call is fixed at its run's start: the hub opens a policy
  * scope around the RunScript dispatch, and the strategy's `admit` (read by
- * the library at the run's start) closes over that scope's snapshot. An
- * agent's script only reads, within the calling worker's tools; a plain MCP
- * caller's script reaches what its direct calls pass.
+ * the library at the run's start) closes over that scope's snapshot. Both
+ * agent and plain MCP scripts reach only what their caller's direct calls pass.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
@@ -73,8 +72,6 @@ function verdict(
   call: ScriptToolCall,
 ): ScriptToolVerdict {
   if (!policy) return { allowed: false, words: 'no caller policy is in force' };
-  // The session's own resources: a script passes data by URI like a step.
-  if (isStateTool(call.name)) return { allowed: true };
   if (policy.readsOnly && !call.readOnly)
     return { allowed: false, words: 'an agent script only reads' };
   if (!policy.allowed.has(call.name))

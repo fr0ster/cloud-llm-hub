@@ -39,11 +39,7 @@ export function scriptToolCandidates(
 ): HandlerEntry[] {
   return entries.filter((entry) => {
     const name = entry.toolDefinition.name;
-    return (
-      directAllowed(name) &&
-      scriptEligible(entry) &&
-      (entry.scriptResource === true || allowed.has(name))
-    );
+    return directAllowed(name) && scriptEligible(entry) && allowed.has(name);
   });
 }
 
@@ -324,15 +320,22 @@ const answerNotes: Record<string, string> = {
   GetSqlQuery: dataAnswer,
 };
 
-/** Whether the tool is served on `systemType` (any, when it is unknown). */
+/** Without a system type, only offer tools served on every environment. */
 export function servedOn(
   entry: HandlerEntry,
   systemType?: SapEnvironment,
 ): boolean {
+  if (systemType === undefined)
+    return (['onprem', 'cloud', 'legacy'] as const).every((type) =>
+      servedOn(entry, type),
+    );
+  const definition = entry.toolDefinition;
+  const variant = variantOfEnvironment(systemType);
   return (
-    systemType === undefined ||
-    servedDefinition(entry.toolDefinition, variantOfEnvironment(systemType)) !==
-      undefined
+    (!definition.available_in?.length ||
+      definition.available_in.includes(systemType)) &&
+    (!definition.variants || !!definition.variants[variant]) &&
+    servedDefinition(definition, variant) !== undefined
   );
 }
 

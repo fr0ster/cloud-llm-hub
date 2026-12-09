@@ -11,12 +11,15 @@ import {
   noConnectionContext,
   ReadOnlyHandlersGroup,
   RuntimeRunHandlersGroup,
+  type SapEnvironment,
   SearchHandlersGroup,
   SystemHandlersGroup,
 } from '@mcp-abap-adt/lib/handlers';
 import { accessPolicy } from './access-restrictions';
 import { AdditionalReadHandlersGroup } from './additional-read-handlers';
 import type { ExpositionLevel } from './exposition';
+import { servedOn } from './find-tools';
+import { stateToolNames } from './state-tool-names';
 import {
   assertToolAllowed,
   type ToolEffectAnnotations,
@@ -44,6 +47,35 @@ export function rawHandlerRegistry(exposition: ExpositionLevel[]) {
  */
 export function policyHandlerRegistry(exposition: ExpositionLevel[]) {
   return filteredRegistry(exposition, () => true);
+}
+
+/**
+ * Snapshot the caller's direct-call gate, including session tools (which
+ * are not part of the raw handler groups), on the caller's system type.
+ */
+export function scriptAllowedToolNames(
+  exposition: ExpositionLevel[],
+  assertDirectAllowed: (name: string) => void,
+  systemType?: SapEnvironment,
+): ReadonlySet<string> {
+  const names = [
+    ...policyHandlerRegistry(exposition)
+      .getHandlerGroups()
+      .flatMap((group) => group.getHandlers())
+      .filter((entry) => servedOn(entry, systemType))
+      .map((entry) => entry.toolDefinition.name),
+    ...stateToolNames(),
+  ];
+  return new Set(
+    names.filter((name) => {
+      try {
+        assertDirectAllowed(name);
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  );
 }
 
 function filteredRegistry(

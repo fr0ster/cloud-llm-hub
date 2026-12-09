@@ -208,7 +208,7 @@ import {
   getHubRagAccess,
   initHubRagAccess,
 } from './lib/rag-access';
-import { policyHandlerRegistry } from './lib/raw-handler-registry';
+import { scriptAllowedToolNames } from './lib/raw-handler-registry';
 import { createReadDedupContextStrategy } from './lib/read-dedup';
 import {
   createEnvelopeOwner,
@@ -2992,20 +2992,37 @@ export function clearDestinationStatesForTest(): void {
   destinationStates.clear();
 }
 
+function assertAgentToolAllowed(
+  name: string,
+  exposition: ExpositionLevel[] | undefined,
+) {
+  assertToolAllowed(
+    name,
+    getToolExpositionMap().get(name),
+    exposition,
+    getToolAnnotations().get(name),
+  );
+  assertAccessAllowed(name);
+}
+
 /**
  * The policy captured at RunScript start, also used for tool discovery: what
  * a direct call of the same caller passes, writes included — the roles, the
  * active profile and a read-only ceiling (checker, read-only profile).
  */
-function agentScriptPolicy(exposition: ExpositionLevel[]) {
+export function agentScriptPolicy(
+  exposition: ExpositionLevel[],
+  systemType?: ReturnType<typeof connectionSystemType>,
+) {
   return {
-    allowed: new Set(
-      policyHandlerRegistry(exposition)
-        .getHandlerGroups()
-        .flatMap((group) => group.getHandlers())
-        .map((entry) => entry.toolDefinition.name),
+    allowed: scriptAllowedToolNames(
+      exposition,
+      (name) => assertAgentToolAllowed(name, exposition),
+      systemType,
     ),
-    readsOnly: isReadOnlyTools(),
+    // The allowed set is the whole boundary, including the hub's read-only
+    // ceiling. The library's read-only classification is not the hub's.
+    readsOnly: false,
   };
 }
 
@@ -3066,27 +3083,25 @@ export async function buildEmbeddedMcpAdapter(
     // cannot stop a model that asks for a tool by name because the user put
     // that name in the prompt. toolNames holds every tool and is cached per
     // destination, so without this check any caller could reach any tool.
-    assertToolAllowed(
+    assertAgentToolAllowed(
       name,
-      getToolExpositionMap().get(name),
       connectionALS.getStore()?.exposition ??
         (name === findToolsDefinition.name
           ? callerExposition.getStore()?.exposition
           : undefined),
-      getToolAnnotations().get(name),
     );
-
-    assertAccessAllowed(name);
 
     if (name === findToolsDefinition.name && toolNames.has(name)) {
       const scope = connectionALS.getStore();
+      // Without a connection, offer only tools served on every system type
+      // and build their cards from the base definition.
       const systemType = scope && connectionSystemType(scope.connection);
       return callFindTools(
         args,
         async (query) => {
           const exposition =
             scope?.exposition ?? callerExposition.getStore()?.exposition ?? [];
-          const policy = agentScriptPolicy(exposition);
+          const policy = agentScriptPolicy(exposition, systemType);
           const candidates = scriptToolCandidates(
             scriptCatalogue(systemType).filter((entry) =>
               servedOn(entry, systemType),
@@ -3214,7 +3229,7 @@ export async function buildEmbeddedMcpAdapter(
           context: effectiveContext,
           // Fixed here, in the calling worker's context: its roles, profile
           // and a checker's read-only ceiling; a script passes what a direct call passes.
-          policy: agentScriptPolicy(requestScope.exposition ?? []),
+          policy: agentScriptPolicy(requestScope.exposition ?? [], systemType),
         });
       } else {
         const entry = new HandlerExporter({

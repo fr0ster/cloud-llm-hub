@@ -165,7 +165,7 @@ test('the executor seed guides script-first workflows and resource handoffs', as
     'save the raw text of every SAP tool answer with WriteResource (kind transfer) before parsing it',
     'run a script that reads the saved answer with ReadResource instead of calling the SAP tool again.',
     'When a script fails, read the error and fix that script; do not switch to direct calls, guessed names or starting over.',
-    'A failed change script may have applied its first calls: read its calls in GetScriptRun and continue from the first one that did not succeed.',
+    'A change script logs each change it made and its result (console.log), checks isError after every call and stops at the first failure; after a failure read its log in GetScriptRun and the objects themselves to see what was applied, and never repeat a change that succeeded.',
     'Then read only the resources the answer needs and return references and summaries, never whole sources or full lists.',
   ])
     expect(executor?.text).toContain(instruction);

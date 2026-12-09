@@ -10,7 +10,9 @@ import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
 import type { ToolResultLike } from '@mcp-abap-adt/lib/handlers';
 import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
 import { z } from 'zod';
+import { agentScriptPolicy } from '../../srv/agent-manager';
 import { registerFreshConnection } from '../../srv/connections/fresh-connections';
+import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
 import { loggerAdapter } from '../../srv/lib/logger';
 import {
   type LongSession,
@@ -27,6 +29,12 @@ import {
   stateToolDocs,
 } from '../../srv/lib/state-tools';
 import { bindSystemIdentity } from '../../srv/lib/system-identity-cache';
+import { assertToolAllowed } from '../../srv/lib/tool-authorization';
+import { buildToolExpositionMap } from '../../srv/lib/tool-exposition-map';
+import {
+  runWithProfileTools,
+  runWithReadOnlyTools,
+} from '../../srv/request-session';
 
 const reads: ScriptPolicy = {
   allowed: new Set(['GetProgram', 'CreateProgram']),
@@ -307,14 +315,59 @@ test('a run keeps the policy in force at its start', (): void => {
   expect(admitted(undefined, 'GetProgram', true)).toBe(
     'no caller policy is in force',
   );
-  // The session's resources are every script's, under any policy.
+  // Session resources require explicit admission, just like SAP tools.
   for (const name of [
     'WriteResource',
     'WriteScript',
     'ReadResource',
     'ListResources',
   ])
-    expect(admitted(reads, name, false)).toBe('allowed');
+    expect(admitted(developer, name, true)).toBe(
+      'the caller may not call this tool',
+    );
+});
+
+test('a profile that forbids a direct WriteResource also forbids it in a script', () => {
+  const exposition = ['readonly'] as const;
+  const map = buildToolExpositionMap();
+  runWithProfileTools(
+    new AgentToolPermissions(['RunScript', 'ReadResource']),
+    () => {
+      expect(() =>
+        assertToolAllowed(
+          'WriteResource',
+          map.get('WriteResource'),
+          exposition,
+        ),
+      ).toThrow('the agent profile forbids it');
+      expect(() =>
+        assertToolAllowed('ReadResource', map.get('ReadResource'), exposition),
+      ).not.toThrow();
+      const policy = agentScriptPolicy([...exposition], 'onprem');
+      expect(admitted(policy, 'WriteResource', true)).toBe(
+        'the caller may not call this tool',
+      );
+      expect(admitted(policy, 'ReadResource', true)).toBe('allowed');
+    },
+  );
+});
+
+test('a checker script uses the hub read-only ceiling, not the library classification', () => {
+  const exposition = ['readonly', 'search', 'system', 'high'] as const;
+  const map = buildToolExpositionMap();
+  runWithReadOnlyTools(() => {
+    expect(() =>
+      assertToolAllowed('RunUnitTest', map.get('RunUnitTest'), exposition),
+    ).not.toThrow();
+    expect(() =>
+      assertToolAllowed('CreateClass', map.get('CreateClass'), exposition),
+    ).toThrow('checker tools are read-only');
+    const policy = agentScriptPolicy([...exposition], 'onprem');
+    expect(admitted(policy, 'RunUnitTest', false)).toBe('allowed');
+    expect(admitted(policy, 'CreateClass', false)).toBe(
+      'the caller may not call this tool',
+    );
+  });
 });
 
 test('invalid arguments become an error answer for plain MCP', async (): Promise<void> => {
