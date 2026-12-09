@@ -1401,8 +1401,10 @@ the script policy and the library's script eligibility predicate. It returns
 ranked hits without skills, writer-cluster expansion or unrelated companions.
 The hub adds FindTools as a companion rather than embedding its description in
 the corpus. Its cards use the library's listing descriptors and hub-maintained
-answer notes; no SAP request is made to discover a format. Agent scripts
-retain their existing read-only SAP policy; discovery does not grant writes.
+answer notes; no SAP request is made to discover a format. An agent script's
+boundary is its caller's direct-call boundary (roles, profile, deny list,
+read-only ceiling of checker and read-only profiles), writes included; hub and
+external MCP tools are not callable from scripts. Discovery grants nothing.
 
 The agent does **not** call its own `/mcp/stream/http` over HTTP. `buildEmbeddedMcpAdapter()` (`agent-manager.ts`) builds an **in-process** MCP client: `HandlerExporter` (`@mcp-abap-adt/lib`) yields tool handlers directly, which are wrapped in `MCPClientWrapper` with `transport: 'embedded'` and adapted to `IMcpClient` via `McpClientAdapter`. The per-request ABAP connection is injected into the handler context (via `connectionALS`), not resolved through an HTTP round-trip. This means the LLM agent uses the same tool handlers that `mcp-abap-adt` exposes over `/mcp/stream/http`, without an actual network hop.
 

@@ -819,8 +819,10 @@ FindTools is available as a companion (subject to permissions). It takes
 MCP text content. Each card contains `name`, `summary`, `arguments` (name, type,
 required, enum values where applicable, and description), and `answer`
 (documented result format and grouping). Call it once for each sub-need before
-writing a script. It does not contact SAP and cannot widen script permissions;
-agent scripts currently only read SAP. This is an internal executor tool, not
+writing a script. It does not contact SAP and cannot widen script permissions:
+an agent script may call exactly the SAP and session tools its caller may call
+directly, writes included, on the destination's system type. Hub tools (RAG,
+GetDumpSection) and external MCP tools are not callable from scripts. This is an internal executor tool, not
 an additional public agent MCP endpoint.
 
 Tool and worker usage is recorded on channel `mcp-agent` with the request trace
