@@ -3052,6 +3052,7 @@ export async function buildEmbeddedMcpAdapter(
   async function invokeEmbeddedTool(
     name: string,
     args: ToolArgs,
+    signal?: AbortSignal,
   ): Promise<ToolResultLike> {
     // AUTHORIZATION FIRST — before any dispatch, including the cloud-local
     // branch below and the recursive RuntimeGetDumpById call it makes.
@@ -3073,40 +3074,44 @@ export async function buildEmbeddedMcpAdapter(
     assertAccessAllowed(name);
 
     if (name === findToolsDefinition.name && toolNames.has(name)) {
-      return callFindTools(args, async (query) => {
-        const scope = connectionALS.getStore();
-        const exposition =
-          scope?.exposition ?? callerExposition.getStore()?.exposition ?? [];
-        const policy = agentScriptPolicy(exposition);
-        const systemType = scope && connectionSystemType(scope.connection);
-        const candidates = scriptToolCandidates(
-          scriptCatalogue(systemType),
-          policy.allowed,
-          (candidate) =>
-            !isToolDenied(candidate) &&
-            destinationToolCandidateAllowed(
-              { name: candidate },
-              { ragFilter: { exposition } },
-            ),
-        );
-        const byName = new Map(
-          candidates.map((entry) => [entry.toolDefinition.name, entry]),
-        );
-        const rag = findRag ?? (await ensureSharedToolsVectorized());
-        const result = await rag.query(
-          new TextOnlyEmbedding(query),
-          getAgentConfig().agent.ragQueryK,
-          { ragFilter: { exposition } },
-          new Set(byName.keys()),
-        );
-        if (!result.ok) throw result.error;
-        return result.value.flatMap((row) => {
-          const entry = byName.get(
-            String(row.metadata.id).replace(/^tool:/, ''),
+      const scope = connectionALS.getStore();
+      const systemType = scope && connectionSystemType(scope.connection);
+      return callFindTools(
+        args,
+        async (query) => {
+          const exposition =
+            scope?.exposition ?? callerExposition.getStore()?.exposition ?? [];
+          const policy = agentScriptPolicy(exposition);
+          const candidates = scriptToolCandidates(
+            scriptCatalogue(systemType),
+            policy.allowed,
+            (candidate) =>
+              !isToolDenied(candidate) &&
+              destinationToolCandidateAllowed(
+                { name: candidate },
+                { ragFilter: { exposition } },
+              ),
           );
-          return entry ? [entry] : [];
-        });
-      });
+          const byName = new Map(
+            candidates.map((entry) => [entry.toolDefinition.name, entry]),
+          );
+          const rag = findRag ?? (await ensureSharedToolsVectorized());
+          const result = await rag.query(
+            new TextOnlyEmbedding(query),
+            getAgentConfig().agent.ragQueryK,
+            { ragFilter: { exposition }, signal },
+            new Set(byName.keys()),
+          );
+          if (!result.ok) throw result.error;
+          return result.value.flatMap((row) => {
+            const entry = byName.get(
+              String(row.metadata.id).replace(/^tool:/, ''),
+            );
+            return entry ? [entry] : [];
+          });
+        },
+        systemType,
+      );
     }
 
     // Cloud-local tool: branch before the unknown-tool
@@ -3306,7 +3311,8 @@ export async function buildEmbeddedMcpAdapter(
     },
     // The embedded wrapper projects the result to content and isError for the
     // model. Scripts dispatch through their state binding, retaining both channels.
-    callToolHandler: async (name, args) => invokeEmbeddedTool(name, args),
+    callToolHandler: async (name, args, signal) =>
+      invokeEmbeddedTool(name, args, signal),
   });
 
   // connect() populates internal tools list from listToolsHandler

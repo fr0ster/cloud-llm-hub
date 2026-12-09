@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path';
 import {
   type HandlerEntry,
   outputJsonSchema,
+  type SapEnvironment,
   scriptEligible,
   type ToolArgs,
   type ToolResultLike,
@@ -10,6 +11,13 @@ import { readOnlyToolNames } from '@mcp-abap-adt/lib/tool-set';
 import { z } from 'zod';
 
 const libDist = dirname(require.resolve('@mcp-abap-adt/lib'));
+// Reuse the library's registration projection, which is not on its public barrel.
+const {
+  servedDefinition,
+  variantOfEnvironment,
+}: typeof import('@mcp-abap-adt/lib/dist/lib/variantToolSet') = require(
+  join(libDist, 'lib/variantToolSet.js'),
+);
 
 export const findToolsDefinition = {
   name: 'FindTools',
@@ -318,8 +326,22 @@ const answerNotes: Record<string, string> = {
   GetSqlQuery: dataAnswer,
 };
 
-export function buildToolCard(entry: HandlerEntry): ToolCard {
-  const { name, description, inputSchema, outputSchema } = entry.toolDefinition;
+export function buildToolCard(
+  entry: HandlerEntry,
+  systemType?: SapEnvironment,
+): ToolCard {
+  const definition =
+    systemType === undefined
+      ? entry.toolDefinition
+      : servedDefinition(
+          entry.toolDefinition,
+          variantOfEnvironment(systemType),
+        );
+  if (!definition)
+    throw new Error(
+      `Tool "${entry.toolDefinition.name}" is not served on ${systemType}`,
+    );
+  const { name, description, inputSchema, outputSchema } = definition;
   const schema: ArgumentSchema = z.toJSONSchema(inputSchema, { io: 'input' });
   const card = {
     name,
@@ -351,6 +373,7 @@ export function buildToolCard(entry: HandlerEntry): ToolCard {
 export async function callFindTools(
   args: ToolArgs,
   find: (query: string) => Promise<HandlerEntry[]>,
+  systemType?: SapEnvironment,
 ): Promise<ToolResultLike> {
   if (typeof args.query !== 'string' || !args.query.trim())
     return {
@@ -360,7 +383,12 @@ export async function callFindTools(
   const entries = await find(args.query);
   return {
     content: [
-      { type: 'text', text: JSON.stringify(entries.map(buildToolCard)) },
+      {
+        type: 'text',
+        text: JSON.stringify(
+          entries.map((entry) => buildToolCard(entry, systemType)),
+        ),
+      },
     ],
   };
 }

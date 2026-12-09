@@ -2,6 +2,7 @@ import { handlerSystemDefinition } from '@mcp-abap-adt/lib/compact-shared';
 import {
   type HandlerEntry,
   outputJsonSchema,
+  type SapEnvironment,
 } from '@mcp-abap-adt/lib/handlers';
 import {
   InMemoryRag,
@@ -36,8 +37,11 @@ jest.mock('../../srv/connections/destinationResolver', () => ({
   }),
 }));
 
-function entry(name: string): HandlerEntry {
-  const result = scriptCatalogue('onprem').find(
+function entry(
+  name: string,
+  systemType: SapEnvironment = 'onprem',
+): HandlerEntry {
+  const result = scriptCatalogue(systemType).find(
     (candidate) => candidate.toolDefinition.name === name,
   );
   if (!result) throw new Error(`Missing fixture: ${name}`);
@@ -77,6 +81,73 @@ it('builds concise summaries and typed arguments, including nested union argumen
       ({ name }) => name === 'targets',
     )?.items?.alternatives,
   ).toHaveLength(2);
+});
+
+it.each(['cloud', 'onprem'] as const)(
+  'uses the %s catalogue variant for draft and ATC cards',
+  async (systemType) => {
+    const draft = entry('GetObjectDraft', systemType);
+    const atc = entry('RunATC', systemType);
+    const draftCard = buildToolCard(draft, systemType);
+    const atcCard = buildToolCard(atc, systemType);
+    const draftTypes = draftCard.arguments.find(
+      ({ name }) => name === 'object_type',
+    )?.enum;
+    const atcTypes = atcCard.arguments
+      .find(({ name }) => name === 'objects')
+      ?.items?.properties?.find(({ name }) => name === 'type')?.enum;
+    expect(draftTypes).toContain('CLASS');
+    expect(atcTypes).toContain('class');
+    if (systemType === 'cloud') {
+      expect(draftTypes).not.toContain('PROGRAM');
+      expect(draftTypes).not.toContain('INCLUDE');
+      expect(draftCard.summary).toContain('function module');
+      expect(atcTypes).not.toContain('program');
+      expect(atcTypes).not.toContain('program_include');
+    } else {
+      expect(draftCard).toEqual(buildToolCard(draft));
+      expect(atcCard).toEqual(buildToolCard(atc));
+      expect(draftTypes).toContain('PROGRAM');
+      expect(draftTypes).toContain('INCLUDE');
+      expect(atcTypes).toContain('program');
+      expect(atcTypes).toContain('program_include');
+    }
+    const result = await callFindTools(
+      { query: 'draft and ATC' },
+      async () => [draft, atc],
+      systemType,
+    );
+    expect(result.content?.[0]?.text).toBe(
+      JSON.stringify([draftCard, atcCard]),
+    );
+  },
+);
+
+it('uses variant output schemas and retains the base output when the variant omits it', () => {
+  const baseOutput = z.object({ base: z.string() });
+  const cloudOutput = z.object({ cloud: z.string() });
+  const base = {
+    description: 'Reads the base object.',
+    inputSchema: z.object({ name: z.string() }),
+  };
+  const tool: HandlerEntry = {
+    ...entry('GetClass'),
+    toolDefinition: {
+      name: 'GetClass',
+      ...base,
+      outputSchema: baseOutput,
+      variants: {
+        onprem: base,
+        cloud: { ...base, outputSchema: cloudOutput },
+      },
+    },
+  };
+  expect(buildToolCard(tool, 'cloud').structured).toEqual(
+    outputJsonSchema(cloudOutput),
+  );
+  expect(buildToolCard(tool, 'onprem').structured).toEqual(
+    outputJsonSchema(baseOutput),
+  );
 });
 
 it.each([
@@ -259,6 +330,48 @@ it('dispatches on the embedded adapter without a connection and ranks only eligi
   }
 });
 
+it('aborts the in-flight FindTools RAG query when the caller aborts', async () => {
+  const controller = new AbortController();
+  const rag = new ExpositionFilteringRag(new InMemoryRag());
+  let notifyStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    notifyStarted = resolve;
+  });
+  const query = jest
+    .spyOn(rag, 'query')
+    .mockImplementation(async (_embedding, _k, options) => {
+      notifyStarted();
+      const signal = options?.signal;
+      if (signal) {
+        if (!signal.aborted)
+          await new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+        signal.throwIfAborted();
+      }
+      return { ok: true, value: [] };
+    });
+  const adapter = await buildEmbeddedMcpAdapter('test', rag);
+  const pending = runWithCallerExposition(['readonly'], () =>
+    adapter.callTool(
+      'FindTools',
+      { query: 'read class' },
+      { signal: controller.signal },
+    ),
+  );
+  await Promise.race([started, pending]);
+  controller.abort();
+  expect(await pending).toMatchObject({
+    ok: false,
+    error: { code: 'ABORTED' },
+  });
+  expect(query.mock.calls[0]?.[2]?.signal).toBe(controller.signal);
+  expect(query.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
+  await expect(query.mock.results[0]?.value).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+});
+
 it('uses the reader and writer k on ranked hits without injecting companions', async () => {
   const reader = new InMemoryRag();
   const writer = new InMemoryRag();
@@ -368,13 +481,14 @@ it('cards for the installed script-callable reader catalogue are serializable', 
     );
     expect(eligible.length).toBeGreaterThan(0);
     for (const entry of eligible) {
-      const card = buildToolCard(entry);
+      const card = buildToolCard(entry, systemType);
+      const output =
+        entry.toolDefinition.variants?.[systemType].outputSchema ??
+        entry.toolDefinition.outputSchema;
       expect(card.name).toBe(entry.toolDefinition.name);
       expect(card.answer).not.toBe('');
       expect(card.structured).toEqual(
-        entry.toolDefinition.outputSchema
-          ? outputJsonSchema(entry.toolDefinition.outputSchema)
-          : undefined,
+        output ? outputJsonSchema(output) : undefined,
       );
       expect(() => JSON.stringify(card)).not.toThrow();
     }

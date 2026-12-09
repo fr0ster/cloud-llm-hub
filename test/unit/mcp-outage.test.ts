@@ -358,9 +358,11 @@ describe('invokeEmbeddedTool reads a RETURNED outage, not only a thrown one', ()
     );
     const start = source.indexOf('async function invokeEmbeddedTool');
     expect(start).toBeGreaterThan(-1);
-    // Generous window: comfortably covers from the tracked await to well past
-    // the outage check, without reaching into an unrelated function.
-    const scope = source.slice(start, start + 6000);
+    const nextFunction = source
+      .slice(start)
+      .search(/\r?\n(?:export )?(?:async )?function\b/);
+    expect(nextFunction).toBeGreaterThan(0);
+    const scope = source.slice(start, start + nextFunction);
 
     const awaitIdx = scope.indexOf('await trackCall(');
     expect(awaitIdx).toBeGreaterThan(-1);
