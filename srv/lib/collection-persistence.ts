@@ -951,6 +951,7 @@ export function createCollectionPersistence(
             isSessionRecordStore(rec, prefix) ||
             isTrustStore(rec, prefix) ||
             isRunRecordStore(rec, prefix) ||
+            isResourceStore(rec, prefix) ||
             isDialogueStore(rec, prefix) ||
             isPlannerMemoryStore(rec, prefix)
           )
@@ -1015,6 +1016,7 @@ export function createCollectionPersistence(
             isSessionRecordStore(rec, prefix) ||
             isTrustStore(rec, prefix) ||
             isRunRecordStore(rec, prefix) ||
+            isResourceStore(rec, prefix) ||
             isDialogueStore(rec, prefix) ||
             isPlannerMemoryStore(rec, prefix)
           )
@@ -1234,6 +1236,7 @@ interface HubStore {
   /** What error messages call it. */
   label: string;
   embedderFp?: string;
+  dimension?: number;
 }
 
 function historyStore(prefix?: string, embedderFp?: string): HubStore {
@@ -1251,6 +1254,7 @@ function hubRecordOptions(s: HubStore, adoptExisting: boolean) {
   return {
     scope: 'global' as const,
     collectionName: s.collectionName,
+    ...(s.dimension === undefined ? {} : { dimension: s.dimension }),
     attributes: {
       writtenBy: WRITTEN_BY,
       source: s.source,
@@ -1360,6 +1364,31 @@ export function ensureRunRecordStore(
   });
 }
 
+export const RESOURCE_STORE_NAME = 'h_resources';
+export function isResourceStore(
+  rec: RagCollectionRecord,
+  prefix?: string,
+): boolean {
+  return isHubStoreRecord(
+    rec,
+    prefix ? `${prefix}_h_resources` : RESOURCE_STORE_NAME,
+  );
+}
+export function ensureResourceStore(
+  provider: IRagProvider,
+  dimension: number,
+  prefix?: string,
+): Promise<Result<IRag, RagError>> {
+  return ensureHubStore(provider, {
+    storeName: prefix
+      ? `${prefix}_${RESOURCE_STORE_NAME}`
+      : RESOURCE_STORE_NAME,
+    collectionName: RESOURCE_STORE_NAME,
+    source: 'resources',
+    label: 'resource store',
+    dimension,
+  });
+}
 export function isPlannerMemoryStore(
   rec: RagCollectionRecord,
   prefix?: string,

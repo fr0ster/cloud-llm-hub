@@ -1,4 +1,5 @@
 import { resolveExposition } from '../../srv/lib/exposition';
+import * as persistence from '../../srv/lib/resource-persistence';
 import { stateToolNames } from '../../srv/lib/state-tool-names';
 import {
   assertToolAllowed,
@@ -12,7 +13,10 @@ import { runWithReadOnlyTools } from '../../srv/request-session';
 
 describe('state tool names', () => {
   it('discovers the library state tools and classifies them as not writing SAP on both maps', () => {
+    const create = jest.spyOn(persistence, 'createResourcePersistence');
     const names = stateToolNames();
+    expect(create).not.toHaveBeenCalled();
+    create.mockRestore();
     expect([...names].sort()).toEqual([
       'DiscardResource',
       'GetScriptRun',

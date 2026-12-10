@@ -38,7 +38,7 @@ function createOwner(): ScriptRunOwner | undefined {
   try {
     return new HubScriptRunOwner({
       store: new InMemoryScriptRuns({ prefix: 'clh-' }),
-      // Session resources: a script's and the session's tools reach them.
+      // The hub resource scopes: a script and the session tools share access.
       resources: new HubResourceStore(),
       runner: scriptRunner(launchConfiguration()),
     });

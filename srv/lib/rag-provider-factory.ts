@@ -62,7 +62,7 @@ class HubQdrantRagProvider extends QdrantRagProvider {
         (name) =>
           registered.has(name) ||
           (name.startsWith(`${this.prefix}_`) &&
-            /^(?:c_[a-f0-9]{40}|h_(?:history|trust|dialogue|runs|sessions|planner_memory|hist_[a-f0-9]{32}))$/.test(
+            /^(?:c_[a-f0-9]{40}|h_(?:history|trust|dialogue|runs|resources|sessions|planner_memory|hist_[a-f0-9]{32}))$/.test(
               name.slice(this.prefix.length + 1),
             )),
       ),
