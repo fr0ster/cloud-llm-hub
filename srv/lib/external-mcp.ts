@@ -539,7 +539,12 @@ export class ExternalMcp {
         metadata: { id: `tool:${name}`, name },
         score: 1,
       };
-      if (this.mode(owner.destination) === 'direct') direct.push(record);
+      // Direct tools are always offered, so FindTools gives them no card.
+      if (this.mode(owner.destination) === 'direct')
+        direct.push({
+          ...record,
+          metadata: { ...record.metadata, selection: 'direct' },
+        });
       else {
         const entry = this.vectors.get(name);
         if (!entry || !vector) throw new Error('Missing docs tool index');

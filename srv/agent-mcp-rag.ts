@@ -1,4 +1,5 @@
 import {
+  type CallOptions,
   contextExceededError,
   InMemoryRag,
   type IUsageRecorder,
@@ -781,6 +782,7 @@ async function executeRagMcpToolImpl(
         true,
         context.dialogueRole,
         resolvedCollections,
+        context.requestLogger,
       );
     const s = admittedSession;
     if (!s)
@@ -817,6 +819,7 @@ async function executeRagMcpToolImpl(
             false,
             context.dialogueRole,
             resolvedCollections,
+            context.requestLogger,
           );
         return await runWithSessionId(
           key,
@@ -884,6 +887,7 @@ async function runRagTool(
   hideAgents = false,
   role?: 'worker' | 'coordinator',
   resolvedCollections: ReadonlySet<string> = new Set(),
+  requestLogger?: CallOptions['requestLogger'],
 ): Promise<Result> {
   if (name === 'session_history_read') {
     const budget =
@@ -985,6 +989,8 @@ async function runRagTool(
           role: 'embedding',
           component: 'collection-write',
         }),
+      ...(requestLogger ? { requestLogger } : {}),
+      ...(traceId ? { trace: { traceId } } : {}),
     };
     const metadata = {
       ...(args.title !== undefined ? { title: args.title } : {}),
@@ -1195,6 +1201,8 @@ async function runRagTool(
               role: 'embedding',
               component: 'collection-retrieval',
             }),
+          ...(requestLogger ? { requestLogger } : {}),
+          ...(traceId ? { trace: { traceId } } : {}),
         })
       : new TextOnlyEmbedding(args.query ?? '');
     const hits: {
@@ -1433,6 +1441,8 @@ export interface RagExecutionContext {
   readonly taskId?: string;
   readonly channel: 'openai' | 'anthropic' | 'mcp-agent' | 'rest';
   readonly measurement?: IUsageRecorder;
+  /** The calling request's summary; its embeddings are logged there. */
+  readonly requestLogger?: CallOptions['requestLogger'];
 }
 
 export async function executeRagTool(

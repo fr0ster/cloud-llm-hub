@@ -21,8 +21,10 @@ import {
 } from '../../srv/lib/access-restrictions';
 import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
 import {
+  buildScriptToolCard,
   buildToolCard,
   callFindTools,
+  findToolsHits,
   scriptToolCandidates,
   servedOn,
 } from '../../srv/lib/find-tools';
@@ -541,4 +543,93 @@ it('does not discard the cards at the generic result-size boundary', () => {
     content: JSON.stringify([buildToolCard(entry('GetWhereUsed'))]),
   };
   expect(capToolResult(result, 1, 'FindTools')).toEqual({ result });
+});
+
+test('FindTools cards an external tool beside library tools, in rank order', async () => {
+  const docs = {
+    name: 'docs_search',
+    description: 'Searches the docs. Returns hits.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'What to find.' },
+        top: { type: 'integer', enum: [5, 10] },
+      },
+      required: ['query'],
+    },
+  };
+  expect(buildScriptToolCard(docs)).toEqual({
+    name: 'docs_search',
+    summary: 'Searches the docs.',
+    arguments: [
+      {
+        name: 'query',
+        required: true,
+        type: 'string',
+        description: 'What to find.',
+      },
+      {
+        name: 'top',
+        required: false,
+        type: 'integer',
+        enum: [5, 10],
+        description: '',
+      },
+    ],
+    answer: expect.stringContaining('answer.content[0].text'),
+  });
+  const result = await callFindTools({ query: 'class docs' }, async () => [
+    docs,
+    entry('GetClass'),
+  ]);
+  expect(result.content?.[0]?.text).toBe(
+    JSON.stringify([
+      buildScriptToolCard(docs),
+      buildToolCard(entry('GetClass')),
+    ]),
+  );
+});
+
+test('a tool schema FindTools cannot read gives a card without arguments', () => {
+  expect(
+    buildScriptToolCard({
+      name: 'odd',
+      description: 'Odd tool',
+      inputSchema: { properties: 'none' },
+    }).arguments,
+  ).toEqual([]);
+});
+
+test('FindTools cards ranked tools a script reaches, never direct MCP tools', () => {
+  const docs = { name: 'docs_search', description: '', inputSchema: {} };
+  const mail = { name: 'user__mail__send', description: '', inputSchema: {} };
+  const getClass = entry('GetClass');
+  const row = (name: string, selection?: 'direct') => ({
+    text: `Tool: ${name}`,
+    metadata: { id: `tool:${name}`, name, ...(selection ? { selection } : {}) },
+    score: 1,
+  });
+  expect(
+    findToolsHits(
+      [
+        row('docs_search'),
+        row('GetClass'),
+        row('user__mail__send', 'direct'),
+        row('rag_read'),
+      ],
+      new Map([['GetClass', getClass]]),
+      new Map([
+        ['docs_search', docs],
+        ['user__mail__send', mail],
+      ]),
+    ),
+  ).toEqual([docs, getClass]);
+  // Without a worker tool search, library tools only.
+  expect(
+    findToolsHits(
+      [row('docs_search'), row('GetClass')],
+      new Map([['GetClass', getClass]]),
+      undefined,
+    ),
+  ).toEqual([getClass]);
 });

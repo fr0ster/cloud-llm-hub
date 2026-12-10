@@ -1,5 +1,6 @@
 import type { IMcpClient, IRag, IUsageRecorder } from '@mcp-abap-adt/llm-agent';
 import { TextOnlyEmbedding } from '@mcp-abap-adt/llm-agent';
+import { NoopRequestLogger } from '@mcp-abap-adt/llm-agent-libs';
 import { z } from 'zod';
 import * as ragExecution from '../../srv/agent-mcp-rag';
 import {
@@ -982,6 +983,30 @@ test('LLM-only local client exposes exactly read-effect tools and rejects other 
       }),
       'collections_list',
       {},
+    );
+  } finally {
+    execute.mockRestore();
+  }
+});
+
+test("a RAG tool's embeddings reach the request logger of its call", async () => {
+  const { local } = setup();
+  const requestLogger = new NoopRequestLogger();
+  const execute = jest
+    .spyOn(ragExecution, 'executeRagTool')
+    .mockResolvedValue({ content: [] });
+  try {
+    await inSession(() =>
+      local.callTool(
+        'rag_search',
+        { query: 'q' },
+        { requestLogger, trace: { traceId: 'logged' } },
+      ),
+    );
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ requestLogger, traceId: 'logged' }),
+      'rag_search',
+      { query: 'q' },
     );
   } finally {
     execute.mockRestore();

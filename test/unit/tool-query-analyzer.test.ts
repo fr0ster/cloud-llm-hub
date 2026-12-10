@@ -6,6 +6,7 @@ import {
   QueryEmbedding,
   TextOnlyEmbedding,
 } from '@mcp-abap-adt/llm-agent';
+import { DefaultRequestLogger } from '@mcp-abap-adt/llm-agent-libs';
 import { ExpositionFilteringRag } from '../../srv/agent-manager';
 import { deniedToolCount } from '../../srv/lib/access-restrictions';
 import {
@@ -668,4 +669,82 @@ test('a session waiting on a 429 retry does not hold another session query', asy
     release();
     await first;
   }
+});
+
+describe('ToolQueryAnalyzer spend in the request summary', () => {
+  const analysis = JSON.stringify({
+    translation: translated,
+    needsAbapSystem: true,
+    writes: false,
+  });
+
+  it('logs the analysis per model to the request logger of the call', async () => {
+    const chat = jest
+      .fn<ReturnType<ILlm['chat']>, Parameters<ILlm['chat']>>()
+      .mockResolvedValue({
+        ok: true,
+        value: {
+          content: analysis,
+          finishReason: 'stop',
+          usageByModel: {
+            'model-a': {
+              promptTokens: 10,
+              completionTokens: 2,
+              totalTokens: 12,
+              requests: 1,
+            },
+            'model-b': {
+              promptTokens: 4,
+              completionTokens: 1,
+              totalTokens: 5,
+              requests: 1,
+            },
+          },
+        },
+      });
+    const requestLogger = new DefaultRequestLogger();
+    requestLogger.startRequest('trace-a');
+    await new ToolQueryAnalyzer({ chat, streamChat: jest.fn() }).analyze(
+      original,
+      [],
+      { requestLogger, trace: { traceId: 'trace-a' } },
+    );
+    const summary = requestLogger.getSummary('trace-a');
+    expect(summary.byModel).toEqual({
+      'model-a': expect.objectContaining({ totalTokens: 12, requests: 1 }),
+      'model-b': expect.objectContaining({ totalTokens: 5, requests: 1 }),
+    });
+    expect(summary.byComponent).toEqual({
+      classifier: expect.objectContaining({ totalTokens: 17, requests: 2 }),
+    });
+  });
+
+  it('logs a translation under the model of the LLM when the answer names none', async () => {
+    const chat = jest
+      .fn<ReturnType<ILlm['chat']>, Parameters<ILlm['chat']>>()
+      .mockResolvedValue({
+        ok: true,
+        value: {
+          content: translated,
+          finishReason: 'stop',
+          usage: { promptTokens: 6, completionTokens: 3, totalTokens: 9 },
+        },
+      });
+    const requestLogger = new DefaultRequestLogger();
+    requestLogger.startRequest('trace-t');
+    await new ToolQueryAnalyzer({
+      chat,
+      streamChat: jest.fn(),
+      model: 'model-t',
+    }).analyze(original, [], {
+      requestLogger,
+      trace: { traceId: 'trace-t' },
+      translationOnly: true,
+    });
+    const summary = requestLogger.getSummary('trace-t');
+    expect(summary.byModel).toEqual({
+      'model-t': expect.objectContaining({ totalTokens: 9, requests: 1 }),
+    });
+    expect(Object.keys(summary.byComponent)).toEqual(['translate']);
+  });
 });

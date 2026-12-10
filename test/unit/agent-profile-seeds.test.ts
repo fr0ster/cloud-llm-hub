@@ -153,7 +153,7 @@ test('the executor seed guides script-first workflows and resource handoffs', as
     'A mechanical chain of changes (for example create a table, its CDS view, behavior definition and service, then activate) is one script; the rule above on changes applies to scripts too.',
     'A list, a where-used result or a class source can be large: get it inside a script, never directly.',
     'First, list the sub-tasks the step needs',
-    'Second, call FindTools for each sub-task and take the tool, its arguments and its answer shape from the cards; a script may call any tool FindTools returns.',
+    "Second, call FindTools for each sub-task and take the tool, its arguments and its answer shape from the cards; a script may call any tool FindTools returns, including connected MCP servers' tools, and the hub's tools in your tool list (rag_*, record_*).",
     'sub-tasks that need only tool results and computation go into one script; start another script only where a sub-task needs your judgement on an earlier result',
     'Never write data you have seen into the script text.',
     'never guess object names.',
