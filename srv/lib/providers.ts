@@ -238,22 +238,27 @@ export function buildEmbedding(cfg: EmbedderConfig | null): Embedding | null {
         }
       : {}),
   };
+  // A store embeds what it is given as text, in its caller's request:
+  // `wrapEmbedder` logs each embedding to the request logger the call carries
+  // (none outside a request), the provider records it once as before.
+  const loggedDocument = wrapEmbedder(documentEmbedder);
+  const loggedToolSearchQuery = wrapEmbedder(toolSearchEmbedder);
   const retrieval = asymmetricEmbedder({
-    document: documentEmbedder,
-    query: embedder,
+    document: loggedDocument,
+    query: wrapEmbedder(embedder),
   });
   return {
     embedder,
     retrieval,
     toolSearchEmbedder,
     toolSearchRetrieval: asymmetricEmbedder({
-      document: documentEmbedder,
-      query: toolSearchEmbedder,
+      document: loggedDocument,
+      query: loggedToolSearchQuery,
     }),
     userMcpToolSearchRetrieval: asymmetricEmbedder({
       // Private document rejections must not trip the shared breaker.
-      document: toolSearch,
-      query: toolSearchEmbedder,
+      document: wrapEmbedder(toolSearch),
+      query: loggedToolSearchQuery,
     }),
     breaker,
     fingerprint: embedderFingerprint(cfg),

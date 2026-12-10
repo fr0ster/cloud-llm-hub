@@ -215,6 +215,7 @@ export class LocalRagMcpClient implements IMcpClient {
         permissions,
         readOnly: isReadOnlyTools(),
         traceId: options?.trace?.traceId,
+        requestLogger: options?.requestLogger,
         channel: identity.channel,
         taskId: currentContextTaskId(),
         measurement:

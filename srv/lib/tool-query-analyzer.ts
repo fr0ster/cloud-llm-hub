@@ -1,5 +1,12 @@
-import { createHash } from 'node:crypto';
-import type { CallOptions, ILlm, Message } from '@mcp-abap-adt/llm-agent';
+import { createHash, randomUUID } from 'node:crypto';
+import type {
+  CallOptions,
+  ILlm,
+  LlmCallEntry,
+  LlmComponent,
+  LlmResponse,
+  Message,
+} from '@mcp-abap-adt/llm-agent';
 import { z } from 'zod';
 import { trackCall } from './admission-scope';
 import { safeContextExceeded } from './llm-failure';
@@ -22,6 +29,46 @@ export type ToolQueryAnalysis = {
   writes?: boolean;
   subtasks?: ToolQuerySubtask[];
 };
+
+/**
+ * The analysis is the request's own spend: its calls go to the request logger
+ * the call carries, one entry per model, as the provider reported them.
+ */
+function logAnalysis(
+  options: CallOptions,
+  component: LlmComponent,
+  durationMs: number,
+  response: LlmResponse,
+  fallbackModel: string,
+): void {
+  const logger = options.requestLogger;
+  if (!logger) return;
+  const requestId = options.trace?.traceId;
+  const calls: LlmCallEntry[] = response.usageCalls?.length
+    ? response.usageCalls.map((call) => ({ ...call, component, requestId }))
+    : response.usageByModel
+      ? Object.entries(response.usageByModel).map(([model, usage]) => ({
+          ...usage,
+          callId: randomUUID(),
+          component,
+          model,
+          durationMs,
+          requestId,
+        }))
+      : response.usage
+        ? [
+            {
+              ...response.usage,
+              callId: randomUUID(),
+              component,
+              model: response.model ?? fallbackModel,
+              durationMs,
+              requestId,
+            },
+          ]
+        : [];
+  for (const call of calls) logger.logLlmCall(call);
+}
 
 export class ToolQueryAnalyzer {
   private readonly cache = new Map<string, ToolQueryAnalysis>();
@@ -169,6 +216,7 @@ export class ToolQueryAnalyzer {
       const llm = await this.resolveLlm();
       if (options?.signal?.aborted) return { value, valid: false };
       const { translationOnly, ...callOptions } = options ?? {};
+      const started = Date.now();
       const result = await llm.chat(
         [
           {
@@ -190,6 +238,14 @@ export class ToolQueryAnalyzer {
         [],
         callOptions,
       );
+      if (result.ok)
+        logAnalysis(
+          callOptions,
+          translationOnly ? 'translate' : 'classifier',
+          Date.now() - started,
+          result.value,
+          llm.model ?? 'unknown',
+        );
       if (!result.ok) {
         const overflow = safeContextExceeded(result.error);
         if (overflow) throw overflow;

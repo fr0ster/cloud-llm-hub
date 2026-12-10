@@ -5,7 +5,10 @@ import {
   symmetricEmbedder,
   VectorRag,
 } from '@mcp-abap-adt/llm-agent';
-import { NoopRequestLogger } from '@mcp-abap-adt/llm-agent-libs';
+import {
+  DefaultRequestLogger,
+  NoopRequestLogger,
+} from '@mcp-abap-adt/llm-agent-libs';
 import { z } from 'zod';
 import {
   agentQueryEmbedder,
@@ -203,5 +206,52 @@ describe('embedder roles (llm-agent 30)', () => {
     expect(logLlmCall).toHaveBeenCalledWith(
       expect.objectContaining({ component: 'embedding', totalTokens: 3 }),
     );
+  });
+});
+
+describe('store embeddings in the request summary', () => {
+  it('logs every embedding a store makes for a request, once', async () => {
+    const cfg = { kind: 'ollama', model: 'counted' } as const;
+    await prefetchEmbedder(cfg);
+    const embedding = buildEmbedding(cfg);
+    if (
+      !embedding?.toolSearchRetrieval ||
+      !embedding.userMcpToolSearchRetrieval
+    )
+      throw new Error('Expected tool-search embedders');
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input) => {
+        const url = input.toString();
+        if (url.endsWith('/api/show'))
+          return Response.json({
+            model_info: { 'counted.context_length': 8192 },
+          });
+        if (!url.endsWith('/api/embed'))
+          throw new Error(`Unexpected Ollama request: ${url}`);
+        return Response.json({ embeddings: [[1, 2]] });
+      });
+    const requestLogger = new DefaultRequestLogger();
+    requestLogger.startRequest('trace-e');
+    const options = { requestLogger, trace: { traceId: 'trace-e' } };
+    try {
+      // External MCP tool search: the query and a tool written to its store.
+      await embedding.toolSearchRetrieval.embedQuery('find a page', options);
+      await embedding.toolSearchRetrieval.embedDocument('a page tool', options);
+      // User MCP tool search.
+      await embedding.userMcpToolSearchRetrieval.embedQuery('a file', options);
+      await embedding.userMcpToolSearchRetrieval.embedDocument(
+        'a file tool',
+        options,
+      );
+      // A hub collection's record (record_add) and search (rag_search).
+      await embedding.retrieval.embedDocument('a record', options);
+      await embedding.retrieval.embedQuery('a record', options);
+    } finally {
+      fetch.mockRestore();
+    }
+    expect(requestLogger.getSummary('trace-e').byComponent).toEqual({
+      embedding: expect.objectContaining({ requests: 6 }),
+    });
   });
 });

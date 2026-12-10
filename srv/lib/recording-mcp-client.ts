@@ -3,6 +3,7 @@ import type {
   CallOptions,
   IMcpClient,
   IRag,
+  IRequestLogger,
   McpError,
   McpTool,
   McpToolResult,
@@ -97,6 +98,33 @@ function isTransportFailure(error: McpError): boolean {
  * content and otherwise forwards the inner client's `Result` unchanged;
  * never swallows or reshapes errors.
  */
+/**
+ * A request logger that takes entries only while its request runs: a call
+ * that started before the request ended may log after it, and that spend
+ * belongs to no summary (the usage recorder keeps it).
+ */
+function whileLive(
+  logger: IRequestLogger,
+  live: () => boolean,
+): IRequestLogger {
+  return {
+    logLlmCall: (entry) => {
+      if (live()) logger.logLlmCall(entry);
+    },
+    logRagQuery: (entry) => {
+      if (live()) logger.logRagQuery(entry);
+    },
+    logToolCall: (entry) => {
+      if (live()) logger.logToolCall(entry);
+    },
+    startRequest: (requestId) => logger.startRequest(requestId),
+    endRequest: (requestId) => logger.endRequest(requestId),
+    dropRequest: (requestId) => logger.dropRequest(requestId),
+    getSummary: (requestId) => logger.getSummary(requestId),
+    reset: () => logger.reset(),
+  };
+}
+
 export class RecordingMcpClient implements IMcpClient {
   private readonly knownNames: Set<string>;
   private readonly deltas: Map<string, JournalEntry[]>;
@@ -216,17 +244,25 @@ export class RecordingMcpClient implements IMcpClient {
   /**
    * A script's call of a hub or external tool: the gates and the journal of a
    * direct call, its answer whole — the script, not the model, reads it. It
-   * joins the journal only while its request's delta is still kept.
+   * joins the journal, and its spend the request's summary, only while its
+   * request's delta is still kept.
    */
   async callForScript(
     name: string,
     args: Parameters<IMcpClient['callTool']>[1],
     options: CallOptions,
   ): Promise<Result<McpToolResult, McpError>> {
+    const traceId = options.trace?.traceId;
+    const { requestLogger, ...afterRequest } = options;
+    const live = () => !!traceId && this.deltas.has(traceId);
+    const call =
+      requestLogger && live()
+        ? { ...options, requestLogger: whileLive(requestLogger, live) }
+        : afterRequest;
     // The worker's context carries what its model was given: a result budget
     // and the pages it has read. Neither applies to the script reading this.
     return toolResultBudget.run(0, () =>
-      loopReads.exit(() => this.dispatch(name, args, options, true)),
+      loopReads.exit(() => this.dispatch(name, args, call, true)),
     );
   }
 

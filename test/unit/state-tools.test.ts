@@ -9,7 +9,16 @@ jest.mock('../../srv/lib/request-system-context', (): object => ({
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
 import type { ToolResultLike } from '@mcp-abap-adt/lib/handlers';
 import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
-import type { IMcpClient, IRag } from '@mcp-abap-adt/llm-agent';
+import type {
+  CallOptions,
+  IMcpClient,
+  IRag,
+  IUsageRecorder,
+} from '@mcp-abap-adt/llm-agent';
+import {
+  DefaultRequestLogger,
+  NoopRequestLogger,
+} from '@mcp-abap-adt/llm-agent-libs';
 import { z } from 'zod';
 import { agentScriptPolicy } from '../../srv/agent-manager';
 import { registerFreshConnection } from '../../srv/connections/fresh-connections';
@@ -22,7 +31,9 @@ import {
 import { loopReads, ReadDedup } from '../../srv/lib/read-dedup';
 import { RecordingMcpClient } from '../../srv/lib/recording-mcp-client';
 import {
+  callerAccounting,
   runWithScriptCaller,
+  type ScriptCallerClient,
   scriptRunTools,
   scriptToolSearch,
 } from '../../srv/lib/script-embedder-tools';
@@ -778,4 +789,106 @@ test('a script call carries no result budget and no read record of its worker mo
     ),
   );
   expect(seen[1]).toEqual({ budget: 160, reads });
+});
+
+test('FindTools and script calls are accounted to the worker call that made them', async () => {
+  const usage: IUsageRecorder = { record: jest.fn(), with: () => usage };
+  const requestLogger = new NoopRequestLogger();
+  const trace = { traceId: 'trace-1' };
+  const seen: CallOptions[] = [];
+  const client: ScriptCallerClient = {
+    listForScript: async (options) => {
+      seen.push(options);
+      return {
+        ok: true,
+        value: [{ name: 'docs_search', description: '', inputSchema: {} }],
+      };
+    },
+    callForScript: async (_name, _args, options) => {
+      seen.push(options);
+      return { ok: true, value: { content: 'hits' } };
+    },
+  };
+  const signal = new AbortController().signal;
+  const run = await runWithScriptCaller(
+    client,
+    { trace, usage, requestLogger, signal },
+    async () => {
+      // FindTools' own search: the whole accounting of the call.
+      expect(callerAccounting()).toEqual({ trace, usage, requestLogger });
+      return scriptRunTools(new Set(), signal);
+    },
+  );
+  await run.call('docs_search', {}, { signal });
+  // The client decides whether the request still takes the call's spend.
+  expect(seen).toEqual([
+    { signal, trace, usage, requestLogger },
+    { signal, trace, usage, requestLogger },
+  ]);
+  expect(callerAccounting()).toBeUndefined();
+});
+
+test("a script call's spend reaches the request summary only while its request runs", async () => {
+  const entry = (callId: string) => ({
+    callId,
+    component: 'embedding' as const,
+    model: 'embedder',
+    promptTokens: 7,
+    completionTokens: 0,
+    totalTokens: 7,
+    durationMs: 0,
+    requestId: 'trace-live',
+  });
+  let finishLate!: () => void;
+  let lateStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    lateStarted = resolve;
+  });
+  const inner: IMcpClient = {
+    listTools: async () => ({
+      ok: true,
+      value: [{ name: 'rag_read', description: '', inputSchema: {} }],
+    }),
+    callTool: async (_name, args, options) => {
+      const id = String(args.id);
+      if (id === 'late')
+        // Starts while the request runs and logs after it ended.
+        await new Promise<void>((resolve) => {
+          finishLate = resolve;
+          lateStarted();
+        });
+      options?.requestLogger?.logLlmCall(entry(id));
+      return { ok: true, value: { content: id } };
+    },
+  };
+  const client = new RecordingMcpClient(inner);
+  const requestLogger = new DefaultRequestLogger();
+  requestLogger.startRequest('trace-live');
+  const trace = { traceId: 'trace-live' };
+  const signal = new AbortController().signal;
+  // The worker's own call (RunScript in a real run) opens the request's delta.
+  await client.callTool('rag_read', { id: 'direct' }, { trace, signal });
+  await client.callForScript(
+    'rag_read',
+    { id: 'live' },
+    { trace, requestLogger, signal },
+  );
+  expect(requestLogger.getSummary('trace-live').totals.totalTokens).toBe(7);
+  const late = client.callForScript(
+    'rag_read',
+    { id: 'late' },
+    { trace, requestLogger, signal },
+  );
+  await started;
+  // The request ends and the logger serves the next one.
+  client.dropRequest(trace.traceId);
+  requestLogger.startRequest('trace-next');
+  finishLate();
+  await late;
+  await client.callForScript(
+    'rag_read',
+    { id: 'after' },
+    { trace, requestLogger, signal },
+  );
+  expect(requestLogger.getSummary('trace-next').totals.totalTokens).toBe(0);
 });

@@ -211,7 +211,10 @@ import {
 } from './lib/rag-access';
 import { scriptAllowedToolNames } from './lib/raw-handler-registry';
 import { createReadDedupContextStrategy } from './lib/read-dedup';
-import { scriptToolSearch } from './lib/script-embedder-tools';
+import {
+  callerAccounting,
+  scriptToolSearch,
+} from './lib/script-embedder-tools';
 import {
   createEnvelopeOwner,
   readOptions,
@@ -3127,7 +3130,9 @@ export async function buildEmbeddedMcpAdapter(
           const result = await rag.query(
             new TextOnlyEmbedding(query),
             getAgentConfig().agent.ragQueryK,
-            { ragFilter: { exposition }, signal },
+            // The worker call's trace and recorders: the search's embedding
+            // is accounted to its session and request.
+            { ragFilter: { exposition }, signal, ...callerAccounting() },
             others
               ? new Set([...byName.keys(), ...others.tools.keys()])
               : new Set(byName.keys()),

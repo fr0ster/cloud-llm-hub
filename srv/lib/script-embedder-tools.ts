@@ -46,9 +46,15 @@ export interface ScriptCallerClient {
   scriptToolsRag?(): IRag | undefined;
 }
 
+/** What the caller's call carries for accounting: its trace and recorders. */
+export type CallerAccounting = Pick<
+  CallOptions,
+  'trace' | 'usage' | 'requestLogger'
+>;
+
 interface CallerScope {
   readonly client: ScriptCallerClient;
-  readonly trace: CallOptions['trace'];
+  readonly call: CallerAccounting;
 }
 
 const callerScope = new AsyncLocalStorage<CallerScope>();
@@ -59,7 +65,34 @@ export function runWithScriptCaller<T>(
   options: CallOptions | undefined,
   work: () => T,
 ): T {
-  return callerScope.run({ client, trace: options?.trace }, work);
+  return callerScope.run(
+    {
+      client,
+      call: {
+        trace: options?.trace,
+        usage: options?.usage,
+        requestLogger: options?.requestLogger,
+      },
+    },
+    work,
+  );
+}
+
+/**
+ * The accounting of the call in progress, for work it does on its own (the
+ * tool search of FindTools); none outside a worker's call.
+ */
+export function callerAccounting(): CallerAccounting | undefined {
+  return callerScope.getStore()?.call;
+}
+
+/**
+ * A script's calls may outlast the request that started the run: they keep its
+ * trace and usage recorder; the client logs them to its request logger only
+ * while that request runs.
+ */
+function scriptAccounting({ trace, usage, requestLogger }: CallerAccounting) {
+  return { trace, usage, requestLogger };
 }
 
 /** Never offered to a script: the run's own tools and the reserved verdict. */
@@ -131,7 +164,7 @@ async function offeredTools(
 ): Promise<McpTool[]> {
   const listed = await scope.client.listForScript({
     signal,
-    trace: scope.trace,
+    ...scriptAccounting(scope.call),
   });
   if (!listed.ok) throw listed.error;
   return listed.value.filter(
@@ -184,7 +217,7 @@ export async function scriptRunTools(
         await inCaller(() =>
           scope.client.callForScript(name, parsed.data, {
             signal: options.signal,
-            trace: scope.trace,
+            ...scriptAccounting(scope.call),
           }),
         ),
       );
