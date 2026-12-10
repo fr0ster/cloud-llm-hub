@@ -9,6 +9,7 @@ jest.mock('../../srv/lib/request-system-context', (): object => ({
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
 import type { ToolResultLike } from '@mcp-abap-adt/lib/handlers';
 import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
+import type { IMcpClient, IRag } from '@mcp-abap-adt/llm-agent';
 import { z } from 'zod';
 import { agentScriptPolicy } from '../../srv/agent-manager';
 import { registerFreshConnection } from '../../srv/connections/fresh-connections';
@@ -18,6 +19,13 @@ import {
   type LongSession,
   LongSessionRegistry,
 } from '../../srv/lib/long-session';
+import { loopReads, ReadDedup } from '../../srv/lib/read-dedup';
+import { RecordingMcpClient } from '../../srv/lib/recording-mcp-client';
+import {
+  runWithScriptCaller,
+  scriptRunTools,
+  scriptToolSearch,
+} from '../../srv/lib/script-embedder-tools';
 import { killScriptRuns } from '../../srv/lib/script-runs';
 import {
   bindingExporterOptions,
@@ -31,7 +39,9 @@ import {
 import { bindSystemIdentity } from '../../srv/lib/system-identity-cache';
 import { assertToolAllowed } from '../../srv/lib/tool-authorization';
 import { buildToolExpositionMap } from '../../srv/lib/tool-exposition-map';
+import { toolResultBudget } from '../../srv/lib/tool-result-cap';
 import {
+  profileToolAllowed,
   runWithProfileTools,
   runWithReadOnlyTools,
 } from '../../srv/request-session';
@@ -283,7 +293,7 @@ function admitted(
 ): string {
   // The library reads `admit` once, at a run's start, and keeps the function.
   const admit = policy
-    ? runWithScriptPolicy(policy, () => hubScriptTools.admit)
+    ? runWithScriptPolicy(policy, new Set(), () => hubScriptTools.admit)
     : hubScriptTools.admit;
   const verdict = admit(
     {
@@ -450,4 +460,322 @@ test('RunScript receives structuredContent beside legacy content from a permitte
   } finally {
     await sessions.close(session.userId, session.key, 'explicit');
   }
+});
+
+async function finishedRun(
+  started: ToolResultLike,
+  session: LongSession,
+  connection: IAbapConnection,
+  policy: ScriptPolicy,
+) {
+  expect(started.isError).not.toBe(true);
+  const { handle } = z
+    .object({ handle: z.string() })
+    .parse(JSON.parse(text(started)));
+  const schema = z.object({
+    state: z.string(),
+    result: z.json().optional(),
+    error: z.json().optional(),
+  });
+  let answer: z.infer<typeof schema>;
+  do {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    answer = schema.parse(
+      JSON.parse(
+        text(
+          await call('GetScriptRun', { handle }, session, connection, policy),
+        ),
+      ),
+    );
+  } while (answer.state === 'running' || answer.state === 'starting');
+  return answer;
+}
+
+/** A worker's tool stack: its recording client over hub and external tools. */
+function workerClient(tools: string[]) {
+  const map = buildToolExpositionMap();
+  const callTool = jest.fn<
+    ReturnType<IMcpClient['callTool']>,
+    Parameters<IMcpClient['callTool']>
+  >(async (name) => ({
+    ok: true,
+    value: {
+      content: `${name} ran; profile allows record_delete: ${profileToolAllowed('record_delete')}`,
+    },
+  }));
+  const inner: IMcpClient = {
+    listTools: async () => ({
+      ok: true,
+      value: tools.map((name) => ({ name, description: '', inputSchema: {} })),
+    }),
+    callTool,
+  };
+  return {
+    callTool,
+    client: new RecordingMcpClient(inner, (name) => map.get(name)),
+  };
+}
+
+test('a script calls a hub tool through its worker client, in the worker context', async () => {
+  const sessions = registry();
+  const session = open(sessions, 'alice');
+  const alice = connectionFor('alice');
+  const { client, callTool } = workerClient(['record_add', 'record_delete']);
+  try {
+    const started = await runWithProfileTools(
+      new AgentToolPermissions(['RunScript', 'GetScriptRun', 'record_add']),
+      () =>
+        runWithScriptCaller(client, undefined, () =>
+          call(
+            'RunScript',
+            {
+              script:
+                'return await mcp.call("record_add", { collection: "result", text: "x" });',
+            },
+            session,
+            alice,
+          ),
+        ),
+    );
+    const answer = await finishedRun(started, session, alice, reads);
+    expect(answer).toMatchObject({
+      state: 'finished',
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: 'record_add ran; profile allows record_delete: false',
+          },
+        ],
+      },
+    });
+    expect(callTool).toHaveBeenCalledWith(
+      'record_add',
+      { collection: 'result', text: 'x' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  } finally {
+    await sessions.close(session.userId, session.key, 'explicit');
+  }
+});
+
+test('a hub tool the profile forbids directly is no tool of a script', async () => {
+  const sessions = registry();
+  const session = open(sessions, 'alice');
+  const alice = connectionFor('alice');
+  const { client, callTool } = workerClient(['record_add']);
+  try {
+    const started = await runWithProfileTools(
+      new AgentToolPermissions(['RunScript', 'GetScriptRun']),
+      () =>
+        runWithScriptCaller(client, undefined, () =>
+          call(
+            'RunScript',
+            {
+              script:
+                'return await mcp.call("record_add", { collection: "result", text: "x" });',
+            },
+            session,
+            alice,
+          ),
+        ),
+    );
+    const answer = await finishedRun(started, session, alice, reads);
+    expect(answer).toMatchObject({ result: { isError: true } });
+    expect(callTool).not.toHaveBeenCalled();
+  } finally {
+    await sessions.close(session.userId, session.key, 'explicit');
+  }
+});
+
+test('a checker script reaches reading hub tools only', async () => {
+  const { client, callTool } = workerClient(['rag_read', 'record_add']);
+  const signal = new AbortController().signal;
+  const run = await runWithReadOnlyTools(() =>
+    runWithScriptCaller(client, undefined, () =>
+      scriptRunTools(new Set(), signal),
+    ),
+  );
+  expect(run.tools.map((tool) => tool.name)).toEqual(['rag_read']);
+  const refused = await run.call(
+    'record_add',
+    { collection: 'result', text: 'x' },
+    { signal },
+  );
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ text: expect.stringContaining('not a tool of this script') }],
+  });
+  // The client's own gate, as a direct call meets it.
+  const direct = await runWithReadOnlyTools(() =>
+    client.callForScript(
+      'record_add',
+      { collection: 'result', text: 'x' },
+      { signal },
+    ),
+  );
+  expect(direct).toMatchObject({
+    ok: true,
+    value: {
+      isError: true,
+      content: expect.stringContaining('checker tools are read-only'),
+    },
+  });
+  expect(callTool).not.toHaveBeenCalled();
+});
+
+test('a script is offered no library tool of its path, no script tool and no verdict tool', async () => {
+  const { client, callTool } = workerClient([
+    'GetProgram',
+    'RunScript',
+    'FindTools',
+    'submit_verdict',
+    'docs_search',
+    'WriteResource',
+  ]);
+  const signal = new AbortController().signal;
+  const run = await runWithScriptCaller(client, undefined, () =>
+    scriptRunTools(new Set(['GetProgram', 'WriteResource']), signal),
+  );
+  expect(run.tools.map((tool) => tool.name)).toEqual(['docs_search']);
+  expect(
+    await run.call('GetProgram', { program_name: 'Z' }, { signal }),
+  ).toMatchObject({ isError: true });
+  expect(callTool).not.toHaveBeenCalled();
+});
+
+test('without a worker client a script reaches no hub or external tool', async () => {
+  const signal = new AbortController().signal;
+  const run = await scriptRunTools(new Set(), signal);
+  expect(run.tools).toEqual([]);
+  expect(await run.call('docs_search', {}, { signal })).toMatchObject({
+    isError: true,
+  });
+});
+
+test('a stop reaches the hub tool a script is waiting on', async () => {
+  const map = buildToolExpositionMap();
+  let seen: AbortSignal | undefined;
+  const inner: IMcpClient = {
+    listTools: async () => ({
+      ok: true,
+      value: [{ name: 'docs_search', description: '', inputSchema: {} }],
+    }),
+    callTool: (_name, _args, options) =>
+      new Promise((resolve) => {
+        seen = options?.signal;
+        options?.signal?.addEventListener('abort', () =>
+          resolve({ ok: true, value: { content: 'aborted', isError: true } }),
+        );
+      }),
+  };
+  const client = new RecordingMcpClient(inner, (name) => map.get(name));
+  const stop = new AbortController();
+  const run = await runWithScriptCaller(client, undefined, () =>
+    scriptRunTools(new Set(), stop.signal),
+  );
+  const pending = run.call('docs_search', {}, { signal: stop.signal });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  stop.abort();
+  await expect(pending).resolves.toMatchObject({ isError: true });
+  expect(seen?.aborted).toBe(true);
+});
+
+test('two runs on one session reach each the hub tools of its own caller', async () => {
+  const sessions = registry();
+  const session = open(sessions, 'alice');
+  const alice = connectionFor('alice');
+  const writer = workerClient(['record_add']);
+  const checker = workerClient(['record_add']);
+  const script =
+    'return await mcp.call("record_add", { collection: "result", text: "x" });';
+  try {
+    const first = await runWithProfileTools(
+      new AgentToolPermissions(['RunScript', 'GetScriptRun', 'record_add']),
+      () =>
+        runWithScriptCaller(writer.client, undefined, () =>
+          call('RunScript', { script }, session, alice),
+        ),
+    );
+    const second = await runWithReadOnlyTools(() =>
+      runWithScriptCaller(checker.client, undefined, () =>
+        call('RunScript', { script }, session, alice),
+      ),
+    );
+    expect(await finishedRun(second, session, alice, reads)).toMatchObject({
+      result: { isError: true },
+    });
+    expect(await finishedRun(first, session, alice, reads)).toMatchObject({
+      state: 'finished',
+      result: {
+        content: [{ text: expect.stringContaining('record_add ran') }],
+      },
+    });
+    expect(writer.callTool).toHaveBeenCalledTimes(1);
+    expect(checker.callTool).not.toHaveBeenCalled();
+  } finally {
+    await sessions.close(session.userId, session.key, 'explicit');
+  }
+});
+
+test('FindTools searches the other tools of a script with the tool search of its worker', async () => {
+  const { client } = workerClient(['GetProgram', 'docs_search', 'RunScript']);
+  const signal = new AbortController().signal;
+  // Without a tool search, FindTools stays on library tools.
+  expect(
+    await runWithScriptCaller(client, undefined, () =>
+      scriptToolSearch(new Set(['GetProgram']), signal),
+    ),
+  ).toBeUndefined();
+  const rag: IRag = {
+    query: async () => ({ ok: true, value: [] }),
+    getById: async () => ({ ok: true, value: null }),
+    healthCheck: async () => ({ ok: true, value: undefined }),
+  };
+  client.rankScriptToolsWith(rag);
+  const search = await runWithScriptCaller(client, undefined, () =>
+    scriptToolSearch(new Set(['GetProgram']), signal),
+  );
+  expect(search?.rag).toBe(rag);
+  expect([...(search?.tools.keys() ?? [])]).toEqual(['docs_search']);
+  expect(await scriptToolSearch(new Set(), signal)).toBeUndefined();
+});
+
+test('a script call carries no result budget and no read record of its worker model', async () => {
+  const map = buildToolExpositionMap();
+  const seen: { budget?: number; reads?: ReadDedup }[] = [];
+  const inner: IMcpClient = {
+    listTools: async () => ({
+      ok: true,
+      value: [{ name: 'rag_read', description: '', inputSchema: {} }],
+    }),
+    callTool: async () => {
+      seen.push({
+        budget: toolResultBudget.getStore(),
+        reads: loopReads.getStore(),
+      });
+      return { ok: true, value: { content: 'x'.repeat(1000) } };
+    },
+  };
+  const client = new RecordingMcpClient(inner, (name) => map.get(name), 160);
+  const signal = new AbortController().signal;
+  const reads = new ReadDedup();
+  // The worker's context as a script run captures it.
+  const result = await toolResultBudget.run(160, () =>
+    loopReads.run(reads, () =>
+      client.callForScript('rag_read', { id: 'a' }, { signal }),
+    ),
+  );
+  expect(seen).toEqual([{ budget: 0, reads: undefined }]);
+  expect(result).toMatchObject({
+    ok: true,
+    value: { content: 'x'.repeat(1000) },
+  });
+  // A direct call of the model keeps both.
+  await toolResultBudget.run(160, () =>
+    loopReads.run(reads, () =>
+      client.callTool('rag_read', { id: 'a' }, { signal }),
+    ),
+  );
+  expect(seen[1]).toEqual({ budget: 160, reads });
 });

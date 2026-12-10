@@ -592,3 +592,22 @@ test('thrown caller abort propagates unchanged', async () => {
       .query(new TextOnlyEmbedding('cds'), 1, { signal: controller.signal }),
   ).rejects.toBe(reason);
 });
+
+test.each([
+  ['direct', 'direct'],
+  ['rag', undefined],
+] as const)(
+  'a %s tool is marked for FindTools as %s',
+  async (mode, selection) => {
+    const { docs } = setup(mode);
+    await docs.clients('executor');
+    const result = await docs
+      .withToolsRag(corpus, 'executor')
+      .query(new TextOnlyEmbedding('cds'), 1);
+    if (!result.ok) throw result.error;
+    expect(
+      result.value.find((row) => row.metadata.id === 'tool:search_cds')
+        ?.metadata.selection,
+    ).toBe(selection);
+  },
+);

@@ -300,13 +300,18 @@ test.each(['missing', 'query', 'empty query', 'document'])(
       broken = false;
       await assertToolSearchHealthy();
       expect(toolSearchFailure()).toBeUndefined();
-      expect(await search()).toMatchObject({
+      const found = await search();
+      // Direct tools are marked: FindTools gives them no card.
+      expect(found).toMatchObject({
         ok: true,
         value: [
           { metadata: { id: 'tool:user__records__read' } },
-          { metadata: { id: 'tool:user__documents__read' } },
+          {
+            metadata: { id: 'tool:user__documents__read', selection: 'direct' },
+          },
         ],
       });
+      expect(found.ok && found.value[0].metadata.selection).toBeUndefined();
     } finally {
       broken = false;
       await assertToolSearchHealthy();

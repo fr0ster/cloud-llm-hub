@@ -7,6 +7,7 @@ import {
   type ToolArgs,
   type ToolResultLike,
 } from '@mcp-abap-adt/lib/handlers';
+import type { McpTool, RagResult } from '@mcp-abap-adt/llm-agent';
 import { z } from 'zod';
 
 const libDist = dirname(require.resolve('@mcp-abap-adt/lib'));
@@ -383,9 +384,73 @@ export function buildToolCard(
   };
 }
 
+const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const schemaType = z.enum([
+  'string',
+  'number',
+  'integer',
+  'boolean',
+  'object',
+  'array',
+  'null',
+]);
+
+/** A JSON Schema of a tool outside the library, read as FindTools reads one. */
+const argumentSchema: z.ZodType<ArgumentSchema> = z.lazy(() =>
+  z
+    .object({
+      type: z
+        .union([schemaType, z.array(schemaType)])
+        .optional()
+        .catch(undefined),
+      enum: z.array(scalar).optional().catch(undefined),
+      const: scalar.optional().catch(undefined),
+      description: z.string().optional(),
+      properties: z.record(z.string(), argumentSchema).optional(),
+      required: z.array(z.string()).optional(),
+      items: argumentSchema.optional(),
+      anyOf: z.array(argumentSchema).optional(),
+      oneOf: z.array(argumentSchema).optional(),
+    })
+    .catch({}),
+);
+
+/**
+ * A hub, external or user MCP tool a script reaches beside the library's:
+ * its arguments as the tool lists them, its answer as text.
+ */
+export function buildScriptToolCard(tool: McpTool): ToolCard {
+  return {
+    name: tool.name,
+    summary: firstSentence(tool.description),
+    arguments: argumentsOf(argumentSchema.parse(tool.inputSchema)),
+    answer:
+      'Not a library tool: no structuredContent. In a script, read the answer text from answer.content[0].text and parse it when the tool answers JSON; answer.isError marks a failure or refusal.',
+  };
+}
+
+/**
+ * The ranked hits FindTools cards: library tools, and the other tools a
+ * script reaches. A direct MCP tool is in the worker's tool list whatever the
+ * query, like the hub's own tools: no card.
+ */
+export function findToolsHits(
+  rows: readonly RagResult[],
+  library: ReadonlyMap<string, HandlerEntry>,
+  others: ReadonlyMap<string, McpTool> | undefined,
+): (HandlerEntry | McpTool)[] {
+  return rows.flatMap((row) => {
+    const name = String(row.metadata.id).replace(/^tool:/, '');
+    const found =
+      library.get(name) ??
+      (row.metadata.selection === 'direct' ? undefined : others?.get(name));
+    return found ? [found] : [];
+  });
+}
+
 export async function callFindTools(
   args: ToolArgs,
-  find: (query: string) => Promise<HandlerEntry[]>,
+  find: (query: string) => Promise<readonly (HandlerEntry | McpTool)[]>,
   systemType?: SapEnvironment,
 ): Promise<ToolResultLike> {
   if (typeof args.query !== 'string' || !args.query.trim())
@@ -399,7 +464,11 @@ export async function callFindTools(
       {
         type: 'text',
         text: JSON.stringify(
-          entries.map((entry) => buildToolCard(entry, systemType)),
+          entries.map((entry) =>
+            'toolDefinition' in entry
+              ? buildToolCard(entry, systemType)
+              : buildScriptToolCard(entry),
+          ),
         ),
       },
     ],

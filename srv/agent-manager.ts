@@ -200,6 +200,7 @@ import { destinationRequiresCredentials } from './lib/destination-authentication
 import {
   callFindTools,
   findToolsDefinition,
+  findToolsHits,
   scriptToolCandidates,
   servedOn,
 } from './lib/find-tools';
@@ -210,6 +211,7 @@ import {
 } from './lib/rag-access';
 import { scriptAllowedToolNames } from './lib/raw-handler-registry';
 import { createReadDedupContextStrategy } from './lib/read-dedup';
+import { scriptToolSearch } from './lib/script-embedder-tools';
 import {
   createEnvelopeOwner,
   readOptions,
@@ -3117,20 +3119,21 @@ export async function buildEmbeddedMcpAdapter(
           const byName = new Map(
             candidates.map((entry) => [entry.toolDefinition.name, entry]),
           );
-          const rag = findRag ?? (await ensureSharedToolsVectorized());
+          // The worker's own tool search also ranks the external and user
+          // MCP tools its scripts reach; without it, library tools only.
+          const others = await scriptToolSearch(toolNames, signal);
+          const rag =
+            others?.rag ?? findRag ?? (await ensureSharedToolsVectorized());
           const result = await rag.query(
             new TextOnlyEmbedding(query),
             getAgentConfig().agent.ragQueryK,
             { ragFilter: { exposition }, signal },
-            new Set(byName.keys()),
+            others
+              ? new Set([...byName.keys(), ...others.tools.keys()])
+              : new Set(byName.keys()),
           );
           if (!result.ok) throw result.error;
-          return result.value.flatMap((row) => {
-            const entry = byName.get(
-              String(row.metadata.id).replace(/^tool:/, ''),
-            );
-            return entry ? [entry] : [];
-          });
+          return findToolsHits(result.value, byName, others?.tools);
         },
         systemType,
       );
@@ -3544,6 +3547,10 @@ export async function configureDestinationAgentBuilder(
     skillsPool,
   );
   const externalClients = await docsMcp().clients(role, opts, roleResolver);
+  const workerClient =
+    mcpAdapter instanceof RecordingMcpClient
+      ? mcpAdapter.includeClients(externalClients, sessionTools)
+      : undefined;
   const builder = new SmartAgentBuilder({
     skipModelValidation,
     agent: {
@@ -3590,27 +3597,25 @@ export async function configureDestinationAgentBuilder(
     .withClassifierLlm(classifierLlm)
     .withToolCandidateFilter(destinationToolCandidateAllowed)
     .withMcpClients([
-      mcpAdapter instanceof RecordingMcpClient
-        ? mcpAdapter.includeClients(externalClients, sessionTools)
-        : withToolResultCap(
-            compositeMcpClient(
-              [...externalClients, new DialogueRagMcpClient(mcpAdapter)],
-              sessionTools,
-            ),
-            config.agent.toolResultMaxChars,
+      workerClient ??
+        withToolResultCap(
+          compositeMcpClient(
+            [...externalClients, new DialogueRagMcpClient(mcpAdapter)],
+            sessionTools,
           ),
+          config.agent.toolResultMaxChars,
+        ),
     ]);
 
   // External candidates join the role after SAP exposition filtering.
   // Their runtime indexes never write into the prebuilt corpus.
   if (!opts?.skipRetrieval) {
-    builder.setToolsRag(
-      withDialogueRagTools(
-        sessionTools
-          ? withExternalToolsRag(toolsRag, role, config)
-          : docsMcp().withToolsRag(toolsRag, role),
-      ),
-    );
+    const roleToolsRag = sessionTools
+      ? withExternalToolsRag(toolsRag, role, config)
+      : docsMcp().withToolsRag(toolsRag, role);
+    // FindTools ranks a script's external and user MCP tools with it.
+    workerClient?.rankScriptToolsWith(roleToolsRag);
+    builder.setToolsRag(withDialogueRagTools(roleToolsRag));
     await configureToolRetriever(builder, config);
   }
 

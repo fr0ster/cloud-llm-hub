@@ -15,6 +15,8 @@
  * scope around the RunScript dispatch, and the strategy's `admit` (read by
  * the library at the run's start) closes over that scope's snapshot. Both
  * agent and plain MCP scripts reach only what their caller's direct calls pass.
+ * An agent's script also reaches the hub and external tools of its worker's
+ * client (script-embedder-tools.ts), through that client's own gates.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
@@ -46,6 +48,7 @@ import {
   requestSystemContextResolver,
   requestSystemContextRules,
 } from './request-system-context';
+import { scriptRunTools } from './script-embedder-tools';
 import { hubScriptRunOwner } from './script-runs';
 import { readOptions } from './session-read-buffers';
 import { SessionStateBindings } from './session-state-bindings';
@@ -60,11 +63,21 @@ export interface ScriptPolicy {
   readonly readsOnly: boolean;
 }
 
-const policyScope = new AsyncLocalStorage<ScriptPolicy>();
+interface PolicyScope {
+  readonly policy: ScriptPolicy;
+  /** The library tools of the binding the run starts on. */
+  readonly libraryNames: ReadonlySet<string>;
+}
+
+const policyScope = new AsyncLocalStorage<PolicyScope>();
 
 /** Runs `work` with `policy` in force for any run it starts. */
-export function runWithScriptPolicy<T>(policy: ScriptPolicy, work: () => T): T {
-  return policyScope.run(policy, work);
+export function runWithScriptPolicy<T>(
+  policy: ScriptPolicy,
+  libraryNames: ReadonlySet<string>,
+  work: () => T,
+): T {
+  return policyScope.run({ policy, libraryNames }, work);
 }
 
 function verdict(
@@ -86,8 +99,15 @@ function verdict(
  */
 export const hubScriptTools: IScriptTools = {
   get admit() {
-    const policy = policyScope.getStore();
+    const policy = policyScope.getStore()?.policy;
     return (call: ScriptToolCall) => verdict(policy, call);
+  },
+  // The calling worker's hub and external tools (script-embedder-tools.ts),
+  // decided at each run's start inside its RunScript call; none without a
+  // policy or a caller scope.
+  embedderTools: {
+    list: (_caller, { signal }) =>
+      scriptRunTools(policyScope.getStore()?.libraryNames ?? new Set(), signal),
   },
 };
 
@@ -223,8 +243,10 @@ export async function callStateTool(
   );
   if (!entry) throw new Error(`Unknown MCP tool: ${name}`);
   try {
-    const result = await runWithScriptPolicy(call.policy, () =>
-      entry.call(call.context, args),
+    const result = await runWithScriptPolicy(
+      call.policy,
+      new Set(binding.entries.map((library) => library.toolDefinition.name)),
+      () => entry.call(call.context, args),
     );
     return wireResult(result);
   } catch (error) {
@@ -260,7 +282,7 @@ function wireResult(result: ToolResultLike): ToolResultLike {
 /** The hub's texts: the library's are defaults (scripts are pipelines here). */
 const HUB_DESCRIPTIONS: Record<string, string> = {
   RunScript:
-    "Build a deterministic pipeline: a JavaScript program calls the session's tools by name with mcp.call(name, args), processes their results and passes data from one tool to the next inside the program. Use it when several tool calls feed each other or a large amount of data must be reduced: only what the program returns enters the conversation, so intermediate results cost no context. Return only what the next step needs (for example a call or dependency graph with object, include and line references), never whole sources or full result lists. mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields; a failed call resolves with isError instead of throwing. Save a program that may run again once with WriteScript, then run it by its URI with script_uri; pass the values that change in args, a JSON object the program reads as args, instead of writing the program again. A call or two whose results the next step needs in full gains nothing from a script. The run is asynchronous: this call returns a handle; read the state and the program's return value with GetScriptRun.",
+    "Build a deterministic pipeline: a JavaScript program calls the session's tools by name with mcp.call(name, args), processes their results and passes data from one tool to the next inside the program. Use it when several tool calls feed each other or a large amount of data must be reduced: only what the program returns enters the conversation, so intermediate results cost no context. Return only what the next step needs (for example a call or dependency graph with object, include and line references), never whole sources or full result lists. mcp.call resolves to the tool's result { content, isError? }: take the text of content (JSON or TSV, as that tool answers) and parse it before reading fields; a failed call resolves with isError instead of throwing. The program reaches the tools you may call yourself: the SAP system's, the hub's and connected MCP servers'; a tool outside the SAP system answers text only, never structuredContent. Save a program that may run again once with WriteScript, then run it by its URI with script_uri; pass the values that change in args, a JSON object the program reads as args, instead of writing the program again. A call or two whose results the next step needs in full gains nothing from a script. The run is asynchronous: this call returns a handle; read the state and the program's return value with GetScriptRun.",
   GetScriptRun:
     "Reads one of this session's script runs by its handle: its state and, once the run has ended, the program's return value or its error. Without a handle, lists this session's runs.",
   WriteResource:

@@ -170,9 +170,14 @@ export function withUserMcpToolsRag(
           tool: UserMcpTool,
           text: string,
           score: number,
+          selection?: 'direct',
         ): RagResult => ({
           text,
-          metadata: { id: `tool:${tool.name}`, name: tool.name },
+          metadata: {
+            id: `tool:${tool.name}`,
+            name: tool.name,
+            ...(selection ? { selection } : {}),
+          },
           score,
         });
         const [query, k, options] = args;
@@ -262,7 +267,8 @@ export function withUserMcpToolsRag(
             ...matches,
             ...direct
               .filter(({ tool }) => bridge.hasTool(tool))
-              .map(({ tool }) => hit(tool, `Tool: ${tool.name}`, 1)),
+              // Always offered, so FindTools gives them no card.
+              .map(({ tool }) => hit(tool, `Tool: ${tool.name}`, 1, 'direct')),
           ],
         };
       };

@@ -1395,8 +1395,11 @@ WriteScript is also callable from scripts subject to access restrictions.
 
 The hub owns `FindTools`, a read-only companion offered whenever the permitted
 `RunScript` tool is offered, including when the SAP relevance gate closes.
-It searches the same shared reader/writer tool corpus with the existing
-query translation and selection k values. It filters candidates before
+It searches the worker's own tool search: the shared reader/writer tool corpus
+with the existing query translation and selection k values, and the external
+and user MCP tools of the worker's role. Ranked ones come back as cards built
+from their listed input schema, their answer text only; directly offered MCP
+tools, like the hub's own, are always in the worker's tool list and get none. It filters candidates before
 selection using the caller's role, profile, access restrictions, system type,
 the script policy and the library's script eligibility predicate. It returns
 ranked hits without skills, writer-cluster expansion or unrelated companions.
@@ -1404,8 +1407,16 @@ The hub adds FindTools as a companion rather than embedding its description in
 the corpus. Its cards use the library's listing descriptors and hub-maintained
 answer notes; no SAP request is made to discover a format. An agent script's
 boundary is its caller's direct-call boundary (roles, profile, deny list,
-read-only ceiling of checker and read-only profiles), writes included; hub and
-external MCP tools are not callable from scripts. Discovery grants nothing.
+read-only ceiling of checker and read-only profiles), writes included. Beside
+the library's tools, a script reaches its worker's hub, external and user MCP
+tools through the library's embedder tools: at each run's start, inside the
+RunScript call, the hub lists what the worker's recording client offers and
+returns that run's dispatcher, which calls through the same client in the
+worker's captured async context (profile, roles, read-only ceiling, tool
+journal; no tool-result cap, since the script reads the answer). Two runs on
+one session binding thus each keep their own caller's reach. A plain MCP
+caller has no worker client, so its scripts reach no hub or external tool.
+Discovery grants nothing.
 
 The agent does **not** call its own `/mcp/stream/http` over HTTP. `buildEmbeddedMcpAdapter()` (`agent-manager.ts`) builds an **in-process** MCP client: `HandlerExporter` (`@mcp-abap-adt/lib`) yields tool handlers directly, which are wrapped in `MCPClientWrapper` with `transport: 'embedded'` and adapted to `IMcpClient` via `McpClientAdapter`. The per-request ABAP connection is injected into the handler context (via `connectionALS`), not resolved through an HTTP round-trip. This means the LLM agent uses the same tool handlers that `mcp-abap-adt` exposes over `/mcp/stream/http`, without an actual network hop.
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   CallOptions,
   IMcpClient,
+  IRag,
   McpError,
   McpTool,
   McpToolResult,
@@ -22,6 +23,8 @@ import {
 } from './dialogue-rag-scope';
 import { isOutageError } from './mcp-outage';
 import { isRagTool, isRagWriteTool, ragToolEffect } from './rag-tool-catalogue';
+import { loopReads } from './read-dedup';
+import { runWithScriptCaller } from './script-embedder-tools';
 import {
   isReadOnlyTool,
   type ToolEffectAnnotations,
@@ -32,7 +35,11 @@ import {
   type JournalSystem,
 } from './tool-journal';
 import { toolObjects } from './tool-objects';
-import { capToolResult, withinToolResultBudget } from './tool-result-cap';
+import {
+  capToolResult,
+  toolResultBudget,
+  withinToolResultBudget,
+} from './tool-result-cap';
 import { isUserMcpName } from './user-mcp-names';
 import type { UserMcpClient } from './user-mcp-tools';
 import { reportWorkerActivity } from './worker-activity';
@@ -176,6 +183,59 @@ export class RecordingMcpClient implements IMcpClient {
     args: Parameters<IMcpClient['callTool']>[1],
     options?: CallOptions,
   ): Promise<Result<McpToolResult, McpError>> {
+    // A RunScript among these calls keeps this client for its script's calls.
+    return runWithScriptCaller(this, options, () =>
+      this.dispatch(name, args, options, false),
+    );
+  }
+
+  private isSapTool(name: string): boolean {
+    return (
+      this.expositionFor?.(name) !== undefined ||
+      Object.hasOwn(toolObjects, name)
+    );
+  }
+
+  private toolsRag: IRag | undefined;
+
+  /** Ranks this client's tools for FindTools: the worker's own tool search. */
+  rankScriptToolsWith(rag: IRag): this {
+    this.toolsRag = rag;
+    return this;
+  }
+
+  scriptToolsRag(): IRag | undefined {
+    return this.toolsRag;
+  }
+
+  /** What a script reaches through this client: what a direct call is offered. */
+  listForScript(options: CallOptions): Promise<Result<McpTool[], McpError>> {
+    return this.listTools(options);
+  }
+
+  /**
+   * A script's call of a hub or external tool: the gates and the journal of a
+   * direct call, its answer whole — the script, not the model, reads it. It
+   * joins the journal only while its request's delta is still kept.
+   */
+  async callForScript(
+    name: string,
+    args: Parameters<IMcpClient['callTool']>[1],
+    options: CallOptions,
+  ): Promise<Result<McpToolResult, McpError>> {
+    // The worker's context carries what its model was given: a result budget
+    // and the pages it has read. Neither applies to the script reading this.
+    return toolResultBudget.run(0, () =>
+      loopReads.exit(() => this.dispatch(name, args, options, true)),
+    );
+  }
+
+  private async dispatch(
+    name: string,
+    args: Parameters<IMcpClient['callTool']>[1],
+    options: CallOptions | undefined,
+    forScript: boolean,
+  ): Promise<Result<McpToolResult, McpError>> {
     if (!profileToolAllowed(name) && !isDialogueResultReader(name))
       return {
         ok: true,
@@ -201,11 +261,7 @@ export class RecordingMcpClient implements IMcpClient {
     let system: JournalSystem | undefined;
     if (userTool) system = 'user-mcp';
     else if (isRagTool(name)) system = 'rag';
-    else if (
-      this.expositionFor?.(name) !== undefined ||
-      Object.hasOwn(toolObjects, name)
-    )
-      system = 'sap';
+    else if (this.isSapTool(name)) system = 'sap';
     const tool = this.definitions.get(name);
     const record: JournalEntry = {
       call: { id: randomUUID(), name, arguments: args },
@@ -222,13 +278,19 @@ export class RecordingMcpClient implements IMcpClient {
           : system === 'sap' &&
             (tool ? !this.isReadOnly(tool) : isWriteTool(name)),
     };
-    if (traceId && this.retainRecords) this.deltaFor(traceId).push(record);
+    const journaled =
+      !!traceId &&
+      this.retainRecords &&
+      (!forScript || this.deltas.has(traceId));
+    if (journaled) this.deltaFor(traceId).push(record);
 
     reportWorkerActivity(`tool ${name}`);
-    let res = await withinToolResultBudget(this.maxChars, () =>
-      this.inner.callTool(name, args, options),
-    );
-    if (res.ok) {
+    let res = forScript
+      ? await this.inner.callTool(name, args, options)
+      : await withinToolResultBudget(this.maxChars, () =>
+          this.inner.callTool(name, args, options),
+        );
+    if (res.ok && !forScript) {
       const capped = capToolResult(
         res.value,
         this.maxChars,
@@ -236,8 +298,7 @@ export class RecordingMcpClient implements IMcpClient {
         this.knownNames.has(name),
       );
       if (capped.rejection) {
-        if (traceId && this.retainRecords)
-          this.uncappedResults.set(record, res.value);
+        if (journaled) this.uncappedResults.set(record, res.value);
         record.rejection = capped.rejection;
         res = { ...res, value: capped.result };
       }
