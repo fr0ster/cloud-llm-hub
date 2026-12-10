@@ -8,12 +8,20 @@ import {
   type ResourceInput,
   type ResourceRecord,
   type ResourceReference,
+  type ResourceRefused,
+  type ResourceScopeInfo,
   type ResourceTooLarge,
   resourceInputProblem,
   resourceMaxBytes,
   type SessionKey,
 } from '@mcp-abap-adt/lib/embeddable';
 import { readPositiveIntFrom } from './env-int';
+import { forgetResourceIdentity, resourceIdentity } from './resource-identity';
+import {
+  createResourcePersistence,
+  type PersistentResource,
+  type ResourcePersistence,
+} from './resource-persistence';
 
 /** The local .env is loaded without overriding environment; launch flags win. */
 export function resourceMaxMb(
@@ -38,45 +46,125 @@ export function resourceMaxMb(
   return max;
 }
 
-/** Session resources only; the library owns the live keys and their lifetime. */
+const scopes: readonly ResourceScopeInfo[] = [
+  {
+    name: 'session',
+    description: 'Transfers kept in this session only, until it ends.',
+    kinds: ['transfer'],
+  },
+  {
+    name: 'user',
+    description: 'Scripts and checkpoints saved for your user across sessions.',
+    kinds: ['script', 'checkpoint'],
+  },
+  {
+    name: 'global',
+    description:
+      'Scripts shared by all identified hub users; only administrators may write or discard them.',
+    kinds: ['script'],
+  },
+];
+
+function referenceOf({
+  uri,
+  kind,
+  scope,
+  mime_type,
+  bytes,
+}: ResourceRecord): ResourceReference {
+  return { uri, kind, scope, mime_type, bytes };
+}
+
+function recordOf(record: ResourceRecord): ResourceRecord {
+  return { ...referenceOf(record), text: record.text };
+}
+
+function reaches(
+  key: SessionKey | undefined,
+  record: PersistentResource,
+): boolean {
+  const identity = resourceIdentity(key);
+  return (
+    !!identity &&
+    (record.scope === 'global' ||
+      (key !== undefined && record.ownerUserId === identity.userId))
+  );
+}
+
+/** Session transfers in memory; user and global resources in the hub store. */
 export class HubResourceStore implements IResourceStore {
+  readonly scopes = scopes;
   private readonly sessions = new Map<
     SessionKey,
     Map<string, ResourceRecord>
   >();
   private readonly maxBytes: number;
+  private persistence?: ResourcePersistence;
 
-  constructor(private readonly maxMegabytes = resourceMaxMb()) {
+  constructor(
+    private readonly maxMegabytes = resourceMaxMb(),
+    private readonly createPersistence = createResourcePersistence,
+  ) {
     this.maxBytes = resourceMaxBytes(maxMegabytes);
+  }
+
+  private persistent(): ResourcePersistence {
+    this.persistence ??= this.createPersistence();
+    return this.persistence;
   }
 
   async write(
     key: SessionKey,
     input: ResourceInput,
-  ): Promise<ResourceReference | ResourceTooLarge> {
+  ): Promise<ResourceReference | ResourceTooLarge | ResourceRefused> {
     const problem = resourceInputProblem(input, this.maxBytes);
     if (problem === 'outside-domain')
       throw new Error(RESOURCE_INPUT_OUTSIDE_DOMAIN_WORDS);
+    const scope =
+      input.scope ?? (input.kind === 'transfer' ? 'session' : 'user');
+    const offered = scopes.find((candidate) => candidate.name === scope);
+    const identity = resourceIdentity(key);
+    if (
+      !offered?.kinds.includes(input.kind) ||
+      (scope !== 'session' && !identity) ||
+      (scope === 'global' && !identity?.admin)
+    )
+      return { refused: 'scope', scope };
     if (problem === 'too-large')
       return { refused: 'too-large', maxMegabytes: this.maxMegabytes };
 
-    let records = this.sessions.get(key);
-    if (!records) {
-      records = new Map();
-      this.sessions.set(key, records);
-    }
-    let uri: string;
-    do {
-      uri = RESOURCE_URI_PREFIX + randomBytes(16).toString('hex');
-    } while (records.has(uri));
+    const uri = RESOURCE_URI_PREFIX + randomBytes(16).toString('hex');
     const reference: ResourceReference = {
       uri,
       kind: input.kind,
-      scope: 'session',
+      scope,
       mime_type: mimeTypeOf(input),
       bytes: Buffer.byteLength(input.text),
     };
-    records.set(uri, { ...reference, text: input.text });
+    if (scope === 'session') {
+      let records = this.sessions.get(key);
+      if (!records) {
+        records = new Map();
+        this.sessions.set(key, records);
+      }
+      records.set(uri, { ...reference, text: input.text });
+    } else if (identity) {
+      const record = {
+        ...reference,
+        text: input.text,
+        authorUserId: identity.userId,
+        savedAt: Date.now(),
+      };
+      if (scope === 'user' && input.kind !== 'transfer')
+        await this.persistent().save({
+          ...record,
+          scope,
+          kind: input.kind,
+          ownerUserId: identity.userId,
+        });
+      else if (scope === 'global' && input.kind === 'script')
+        await this.persistent().save({ ...record, scope, kind: input.kind });
+    }
     return reference;
   }
 
@@ -86,30 +174,45 @@ export class HubResourceStore implements IResourceStore {
   ): Promise<ResourceRecord | undefined> {
     const record =
       key === undefined ? undefined : this.sessions.get(key)?.get(uri);
-    return record && { ...record };
+    if (record) return recordOf(record);
+    if (!resourceIdentity(key)) return undefined;
+    const saved = await this.persistent().read(uri);
+    return saved && reaches(key, saved) ? recordOf(saved) : undefined;
   }
 
   async list(
     key: SessionKey | undefined,
   ): Promise<readonly ResourceReference[]> {
-    if (key === undefined) return [];
-    return [...(this.sessions.get(key)?.values() ?? [])].map(
-      ({ uri, kind, scope, mime_type, bytes }) => ({
-        uri,
-        kind,
-        scope,
-        mime_type,
-        bytes,
-      }),
-    );
+    const records =
+      key === undefined ? [] : [...(this.sessions.get(key)?.values() ?? [])];
+    if (resourceIdentity(key)) {
+      const saved = await this.persistent().list();
+      for (const scope of ['user', 'global']) {
+        for (const record of saved) {
+          if (record.scope === scope && reaches(key, record))
+            records.push(record);
+        }
+      }
+    }
+    return records.map(referenceOf);
   }
 
   async discard(key: SessionKey | undefined, uri: string): Promise<boolean> {
     if (key === undefined) return false;
-    return this.sessions.get(key)?.delete(uri) ?? false;
+    if (this.sessions.get(key)?.delete(uri)) return true;
+    if (!resourceIdentity(key)) return false;
+    const saved = await this.persistent().read(uri);
+    if (
+      !saved ||
+      !reaches(key, saved) ||
+      (saved.scope === 'global' && !resourceIdentity(key)?.admin)
+    )
+      return false;
+    return this.persistent().delete(uri);
   }
 
   async endSession(key: SessionKey): Promise<void> {
     this.sessions.delete(key);
+    forgetResourceIdentity(key);
   }
 }

@@ -19,10 +19,12 @@ import {
   DefaultRequestLogger,
   NoopRequestLogger,
 } from '@mcp-abap-adt/llm-agent-libs';
+import cds from '@sap/cds';
 import { z } from 'zod';
 import { agentScriptPolicy } from '../../srv/agent-manager';
 import { registerFreshConnection } from '../../srv/connections/fresh-connections';
 import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
+import { HubResourceStore } from '../../srv/lib/hub-resource-store';
 import { loggerAdapter } from '../../srv/lib/logger';
 import {
   type LongSession,
@@ -30,6 +32,7 @@ import {
 } from '../../srv/lib/long-session';
 import { loopReads, ReadDedup } from '../../srv/lib/read-dedup';
 import { RecordingMcpClient } from '../../srv/lib/recording-mcp-client';
+import { resourceIdentityScope } from '../../srv/lib/resource-identity';
 import {
   callerAccounting,
   runWithScriptCaller,
@@ -55,6 +58,7 @@ import {
   profileToolAllowed,
   runWithProfileTools,
   runWithReadOnlyTools,
+  runWithSessionId,
 } from '../../srv/request-session';
 
 const reads: ScriptPolicy = {
@@ -180,9 +184,7 @@ test('the hub lists the eight stateful tools with its own texts', (): void => {
   expect(runScript?.description).toContain('WriteScript');
   expect(runScript?.description).toContain('structuredContent');
   const writeScript = docs.find((doc) => doc.name === 'WriteScript');
-  expect(writeScript?.description).toContain(
-    'script resource ends with this session',
-  );
+  expect(writeScript?.description).toContain('user scope across sessions');
   expect(writeScript?.inputSchema).toMatchObject({
     properties: { script: { type: 'string' } },
     required: ['script'],
@@ -250,7 +252,7 @@ test('a resource is its hub session’s and its SAP principal’s alone', async 
   expect(text(bob)).not.toContain('graph');
 });
 
-test('WriteScript returns a session script resource reference that ReadResource can retrieve', async (): Promise<void> => {
+test('WriteScript returns a user script resource reference that ReadResource can retrieve', async (): Promise<void> => {
   const sessions = registry();
   const session = open(sessions, 'alice');
   const alice = connectionFor('alice');
@@ -262,7 +264,7 @@ test('WriteScript returns a session script resource reference that ReadResource 
       .object({
         uri: z.string(),
         kind: z.literal('script'),
-        scope: z.literal('session'),
+        scope: z.literal('user'),
         mime_type: z.literal('text/javascript'),
         bytes: z.number(),
       })
@@ -270,7 +272,7 @@ test('WriteScript returns a session script resource reference that ReadResource 
     expect(reference).toEqual({
       uri: expect.stringMatching(/^mcp-abap:\/\/resource\/[0-9a-f]{32}$/),
       kind: 'script',
-      scope: 'session',
+      scope: 'user',
       mime_type: 'text/javascript',
       bytes: Buffer.byteLength(script),
     });
@@ -286,6 +288,78 @@ test('WriteScript returns a session script resource reference that ReadResource 
   }
 });
 
+test('state bindings capture the agent admin role or the plain MCP role', async () => {
+  const sessions = registry();
+  const agent = open(sessions, 'agent-admin');
+  const plain = open(sessions, 'plain-admin');
+  const normal = open(sessions, 'normal-user');
+  const connection = connectionFor('alice');
+  const args = { kind: 'script', scope: 'global', text: 'return 1;' };
+  const prior = cds.context;
+  try {
+    cds.context = {
+      user: new cds.User({ id: plain.userId, attr: {}, roles: ['MCP_Admin'] }),
+    } as typeof cds.context;
+    const direct = await call('WriteResource', args, plain, connection);
+    expect(direct.isError).not.toBe(true);
+    expect(text(direct)).toContain('"scope":"global"');
+
+    cds.context = undefined;
+    const viaAgent = await runWithSessionId(
+      agent.key,
+      () => call('WriteResource', args, agent, connection),
+      [],
+      agent.userId,
+      { admin: true, channel: 'openai' },
+    );
+    expect(viaAgent.isError).not.toBe(true);
+    expect(text(viaAgent)).toContain('"scope":"global"');
+    expect(
+      (await call('WriteResource', args, normal, connection)).isError,
+    ).toBe(true);
+  } finally {
+    cds.context = prior;
+    for (const s of [agent, plain, normal])
+      await sessions.close(s.userId, s.key, 'explicit');
+  }
+});
+
+test('a binding follows the admin role of its session’s latest call', async () => {
+  const sessions = registry();
+  const session = open(sessions, 'role-change');
+  const connection = connectionFor('alice');
+  const args = { kind: 'script', scope: 'global', text: 'return 1;' };
+  const as = (roles: string[]) => {
+    cds.context = {
+      user: new cds.User({ id: session.userId, attr: {}, roles }),
+    } as typeof cds.context;
+  };
+  const prior = cds.context;
+  try {
+    as(['MCP_Admin']);
+    const first = await call('WriteResource', args, session, connection);
+    expect(first.isError).not.toBe(true);
+    const { uri } = JSON.parse(text(first));
+
+    as(['MCP_Reader']);
+    expect(
+      (await call('WriteResource', args, session, connection)).isError,
+    ).toBe(true);
+    const kept = await call('DiscardResource', { uri }, session, connection);
+    expect(text(kept)).not.toContain('true');
+
+    as(['MCP_Admin']);
+    const again = await call('WriteResource', args, session, connection);
+    expect(again.isError).not.toBe(true);
+    const gone = await call('DiscardResource', { uri }, session, connection);
+    expect(gone.isError).not.toBe(true);
+    const read = await call('ReadResource', { uri }, session, connection);
+    expect(text(read)).not.toContain('return 1;');
+  } finally {
+    cds.context = prior;
+    await sessions.close(session.userId, session.key, 'explicit');
+  }
+});
 test('the hub session’s close ends its library sessions', async (): Promise<void> => {
   const sessions = registry();
   const session = open(sessions, 'alice');
@@ -502,6 +576,58 @@ async function finishedRun(
   return answer;
 }
 
+test('a script WriteResource retains its binding identity without async context', async () => {
+  const sessions = registry();
+  const session = open(sessions, 'script-owner');
+  const second = open(sessions, 'script-owner');
+  const other = open(sessions, 'other-owner');
+  const connection = connectionFor('alice');
+  const original = HubResourceStore.prototype.write;
+  const spy = jest
+    .spyOn(HubResourceStore.prototype, 'write')
+    .mockImplementation(function (this: HubResourceStore, key, input) {
+      // Simulate the dispatcher losing the caller's async context.
+      return resourceIdentityScope.exit(() => original.call(this, key, input));
+    });
+  const policy = { allowed: new Set(['WriteResource']), readsOnly: true };
+  try {
+    const started = await call(
+      'RunScript',
+      {
+        script:
+          'return await mcp.call("WriteResource", { kind: "checkpoint", text: "script checkpoint" });',
+      },
+      session,
+      connection,
+      policy,
+    );
+    const answer = await finishedRun(started, session, connection, policy);
+    expect(answer.state).toBe('finished');
+    expect(spy).toHaveBeenCalledTimes(1);
+    const listed = await call('ListResources', {}, second, connection);
+    const uri = z
+      .object({
+        resources: z.array(
+          z.object({ uri: z.string(), kind: z.string(), scope: z.string() }),
+        ),
+      })
+      .parse(JSON.parse(text(listed)))
+      .resources.find(
+        (ref) => ref.kind === 'checkpoint' && ref.scope === 'user',
+      )?.uri;
+    if (!uri) throw new Error(`no resource in ${text(listed)}`);
+    expect(
+      text(await call('ReadResource', { uri }, second, connection)),
+    ).toContain('script checkpoint');
+    expect(
+      text(await call('ListResources', {}, other, connection)),
+    ).not.toContain(uri);
+  } finally {
+    spy.mockRestore();
+    for (const s of [session, second, other])
+      await sessions.close(s.userId, s.key, 'explicit');
+  }
+});
 /** A worker's tool stack: its recording client over hub and external tools. */
 function workerClient(tools: string[]) {
   const map = buildToolExpositionMap();

@@ -1,15 +1,16 @@
 /**
  * The library's stateful tools in the hub: script runs (RunScript,
- * GetScriptRun, StopScript) and session resources (WriteResource, WriteScript,
- * ReadResource, ListResources, DiscardResource), `@mcp-abap-adt/lib` 26.5.9.
+ * GetScriptRun, StopScript) and scoped resources (WriteResource, WriteScript,
+ * ReadResource, ListResources, DiscardResource), `@mcp-abap-adt/lib` 26.5.13.
  *
- * Every piece of state they keep belongs to a library long session. The hub
+ * Runs and session transfers belong to a library long session. The hub
  * gives each of its own long sessions one library session per SAP system and
  * stable principal (`stateBindingKey`): a binding, the entries one
  * `getHandlerEntries()` of a `HandlerExporter` answered. A binding is reached
  * only through its hub session and ends with it, so no other session, user or
- * SAP principal sees its runs or resources. Without a hub session there is no
- * state: the call is refused, nothing sent.
+ * SAP principal sees its runs or session transfers. User and global resources
+ * follow the hub resource store's access rules. Calls without a hub session
+ * are refused.
  *
  * What a script may call is fixed at its run's start: the hub opens a policy
  * scope around the RunScript dispatch, and the strategy's `admit` (read by
@@ -22,7 +23,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
 import {
   type IScriptTools,
-  LiveSessionKeys,
+  type LiveSessionKeys,
   type ScriptToolCall,
   type ScriptToolVerdict,
   sessionStoresOf,
@@ -38,6 +39,7 @@ import { return_error } from '@mcp-abap-adt/lib/utils';
 import { z } from 'zod';
 import type { ToolDocInput } from '../agent-manager';
 import { freshConnectionOf } from '../connections/fresh-connections';
+import { getRagCallerIdentity } from '../request-session';
 import {
   isToolDenied,
   restrictionExporterOptions,
@@ -48,6 +50,7 @@ import {
   requestSystemContextResolver,
   requestSystemContextRules,
 } from './request-system-context';
+import { HubSessionKeys, runAsResourceCaller } from './resource-identity';
 import { scriptRunTools } from './script-embedder-tools';
 import { hubScriptRunOwner } from './script-runs';
 import { readOptions } from './session-read-buffers';
@@ -117,7 +120,7 @@ let keys: LiveSessionKeys | undefined;
 function stateKeys(): LiveSessionKeys | undefined {
   const owner = hubScriptRunOwner();
   if (!owner) return undefined;
-  keys ??= new LiveSessionKeys({
+  keys ??= new HubSessionKeys({
     stores: sessionStoresOf({ scriptRunOwner: owner }),
   });
   return keys;
@@ -219,44 +222,56 @@ export async function callStateTool(
   if (!owner || !registry)
     return refused('script_runs_unavailable: this hub cannot run scripts.');
   const systemType = connectionSystemType(connection);
-  call.session.stateBindings ??= new SessionStateBindings();
-  const binding = call.session.stateBindings.get(bindingKey, () => {
-    const exporter = new HandlerExporter({
-      ...bindingExporterOptions(),
-      systemType,
-      scriptRuns: {
-        owner,
-        tools: hubScriptTools,
-        keys: registry,
-        freshConnection: async (from) => {
-          const fresh = freshConnectionOf(from);
-          if (!fresh) throw new Error('fresh_connection_unavailable');
-          return fresh();
-        },
-      },
-    });
-    const entries = exporter.getHandlerEntries();
-    return { entries, close: () => exporter.endSession(entries) };
-  });
-  const entry = binding.entries.find(
-    (candidate) => candidate.toolDefinition.name === name,
+  const session = call.session;
+  return runAsResourceCaller(
+    {
+      userId: session.userId,
+      sessionId: session.key,
+      admin: getRagCallerIdentity().admin,
+    },
+    async () => {
+      session.stateBindings ??= new SessionStateBindings();
+      const binding = session.stateBindings.get(bindingKey, () => {
+        const exporter = new HandlerExporter({
+          ...bindingExporterOptions(),
+          systemType,
+          scriptRuns: {
+            owner,
+            tools: hubScriptTools,
+            keys: registry,
+            freshConnection: async (from) => {
+              const fresh = freshConnectionOf(from);
+              if (!fresh) throw new Error('fresh_connection_unavailable');
+              return fresh();
+            },
+          },
+        });
+        const entries = exporter.getHandlerEntries();
+        return { entries, close: () => exporter.endSession(entries) };
+      });
+      const entry = binding.entries.find(
+        (candidate) => candidate.toolDefinition.name === name,
+      );
+      if (!entry) throw new Error(`Unknown MCP tool: ${name}`);
+      try {
+        const result = await runWithScriptPolicy(
+          call.policy,
+          new Set(
+            binding.entries.map((library) => library.toolDefinition.name),
+          ),
+          () => entry.call(call.context, args),
+        );
+        return wireResult(result);
+      } catch (error) {
+        // A refusal (`ServerRefusal`: unknown URI, run limit, ...) is an answer
+        // to the caller, in the library's words; any other failure goes on to
+        // the channel's own handling (outages).
+        if (error instanceof Error && 'serverRefusal' in error)
+          return failureAnswer(error);
+        throw error;
+      }
+    },
   );
-  if (!entry) throw new Error(`Unknown MCP tool: ${name}`);
-  try {
-    const result = await runWithScriptPolicy(
-      call.policy,
-      new Set(binding.entries.map((library) => library.toolDefinition.name)),
-      () => entry.call(call.context, args),
-    );
-    return wireResult(result);
-  } catch (error) {
-    // A refusal (`ServerRefusal`: unknown URI, run limit, ...) is an answer
-    // to the caller, in the library's words; any other failure goes on to
-    // the channel's own handling (outages).
-    if (error instanceof Error && 'serverRefusal' in error)
-      return failureAnswer(error);
-    throw error;
-  }
 }
 
 /** A failed call as an answer, in the library's words (plain MCP answers it). */
@@ -286,13 +301,15 @@ const HUB_DESCRIPTIONS: Record<string, string> = {
   GetScriptRun:
     "Reads one of this session's script runs by its handle: its state and, once the run has ended, the program's return value or its error. Without a handle, lists this session's runs.",
   WriteResource:
-    'Keeps text for this session under a URI, so a later step or a script reads it by URI instead of carrying it through the conversation: transfer for data passed between steps, script for a program to run again with RunScript script_uri, checkpoint for saved results. Every resource belongs to this session and ends with it.',
+    'Keeps text under a URI for later steps or scripts. Session scope keeps transfers until the session ends. User scope saves scripts and checkpoints for your user across sessions. Global scope shares scripts with all identified hub users; only administrators can write or discard them. Defaults: transfers to session, scripts and checkpoints to user.',
   WriteScript:
-    'Saves a QuickJS program for this session as a script resource and returns its reference (uri, kind, scope, mime_type, bytes). Save a program that may run again once, then call RunScript with script_uri and args for each run instead of carrying its text through the conversation. The script resource ends with this session.',
+    'Saves a QuickJS program in user scope across sessions as a script resource and returns its reference (uri, kind, scope, mime_type, bytes). Save a program that may run again once, then call RunScript with script_uri and args for each run instead of carrying its text through the conversation. Only your hub user can read or discard it.',
   ReadResource:
-    'Reads a resource of this session by its URI. Read it only when the next step needs the text itself; pass the URI on otherwise.',
-  ListResources: "Lists this session's resources: URI, kind and size.",
-  DiscardResource: 'Discards a resource of this session by its URI.',
+    'Reads a resource by URI: a transfer in this session, a saved resource of your hub user, or a shared global script. Read it only when the next step needs the text itself; pass the URI on otherwise.',
+  ListResources:
+    "Lists this session's transfers, your saved user resources and shared global scripts: URI, kind, scope and size.",
+  DiscardResource:
+    'Discards a session transfer or your saved user resource by URI. Only administrators can discard global scripts.',
 };
 
 let docs: ToolDocInput[] | undefined;
