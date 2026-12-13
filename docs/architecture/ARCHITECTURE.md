@@ -555,9 +555,9 @@ sequenceDiagram
     Agent-->>Client: JSON-RPC result
 ```
 
-The MCP server and transport are per HTTP request. `execute_step` uses
-`lib/background-connection.ts` for a standalone step and
-`lib/session-connection.ts` for a step bound to an existing hub session.
+The MCP server and transport are per HTTP request. `execute_step` always
+runs in an existing hub session (`SESSION_REQUIRED` without one) and takes
+its SAP connection through `lib/session-connection.ts`.
 The shared `lib/request-system-context.ts` scopes the responsible person,
 master system, and other request context around execution.
 
@@ -1194,7 +1194,7 @@ Each destination has its own cached `McpClientAdapter`, but that adapter is **no
 
 ### Per-Request Architecture (No Server Cache)
 
-Each MCP request creates a server and transport. A standalone SAP step owns its connection until the step ends. A hub session can hold a connection and reuse it while the SAP credential and destination still match.
+Each MCP request creates a server and transport. Every SAP step runs in a hub session, which holds a connection and reuses it while the SAP credential and destination still match.
 
 ### Two Auth Layers
 
