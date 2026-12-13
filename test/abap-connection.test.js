@@ -27,10 +27,10 @@ async function main() {
     ...(SAP_CLIENT ? { 'X-SAP-Client': SAP_CLIENT } : {}),
   };
 
-  async function request(id, method, params) {
+  async function request(id, method, params, session) {
     const response = await fetch(`${baseUrl}/mcp/agent/stream/http`, {
       method: 'POST',
-      headers,
+      headers: session ? { ...headers, 'x-clh-session': session } : headers,
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
     });
     const body = await response.json();
@@ -38,6 +38,11 @@ async function main() {
       throw new Error(`${method} failed (HTTP ${response.status})`);
     }
     return body.result;
+  }
+
+  function readPayload(result) {
+    const text = result?.content?.find((item) => item.type === 'text')?.text;
+    return JSON.parse(text);
   }
 
   const initialized = await request(1, 'initialize', {
@@ -48,14 +53,39 @@ async function main() {
   if (!initialized?.protocolVersion)
     throw new Error('Invalid initialize response');
 
-  const result = await request(2, 'tools/call', {
-    name: 'execute_step',
-    arguments: { task: 'Read the field names of table T000 and list them.' },
+  const opened = await request(2, 'tools/call', {
+    name: 'session_open',
+    arguments: { destination: SAP_DESTINATION },
   });
-  if (!result?.content?.some((item) => item.type === 'text' && item.text)) {
-    throw new Error('The SAP step returned no text');
+  const { session } = readPayload(opened);
+  if (typeof session !== 'string' || !session)
+    throw new Error('session_open returned no hub session key');
+
+  let closed;
+  try {
+    const result = await request(
+      3,
+      'tools/call',
+      {
+        name: 'execute_step',
+        arguments: {
+          task: 'Read the field names of table T000 and list them.',
+        },
+      },
+      session,
+    );
+    if (!result?.content?.some((item) => item.type === 'text' && item.text)) {
+      throw new Error('The SAP step returned no text');
+    }
+  } finally {
+    closed = await request(4, 'tools/call', {
+      name: 'session_close',
+      arguments: { session },
+    });
   }
-  console.log('Agent MCP initialized and completed the SAP step.');
+  if (readPayload(closed).closed !== true)
+    throw new Error('session_close did not confirm closure');
+  console.log('Agent MCP completed the SAP step and closed the hub session.');
 }
 
 main().catch((error) => {

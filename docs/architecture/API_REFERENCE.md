@@ -380,20 +380,37 @@ a hub Bearer token that grants `MCP_Reader` or `MCP_Developer`. Send
 Use `tools/list` to discover the caller's available tools. Use
 `list_destinations` to discover SAP destinations and `execute_step` to run a task.
 
+Open a [hub session](#long-sessions) before calling `execute_step`, even for one
+step. Use the key owned by the authenticated caller in `x-clh-session` or in
+the tool's `session` argument. The HTTP transport is stateless and issues no
+`Mcp-Session-Id`. A hub session can also be opened with `POST /v1/session`.
+
 ```bash
-curl -X POST "$BASE_URL/mcp/agent/stream/http" \
-  -H "Authorization: Bearer $JWT" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "X-SAP-Destination: $SAP_DESTINATION" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute_step","arguments":{"task":"Summarize the report Z_EXAMPLE."}}}'
+agent_mcp() {
+  curl -fsS "$BASE_URL/mcp/agent/stream/http" \
+    -H "Authorization: Bearer $JWT" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "X-SAP-Destination: $SAP_DESTINATION" "$@"
+}
+
+(
+  SESSION=$(agent_mcp \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session_open","arguments":{}}}' |
+    jq -er '.result.content[0].text | fromjson | .session') || exit 1
+  close_session() {
+    agent_mcp -d "$(jq -nc --arg session "$SESSION" \
+      '{jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"session_close",arguments:{session:$session}}}')"
+  }
+  trap close_session EXIT
+  agent_mcp -H "x-clh-session: $SESSION" \
+    -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute_step","arguments":{"task":"Summarize the report Z_EXAMPLE."}}}'
+)
 ```
 
-The HTTP transport is stateless and issues no `Mcp-Session-Id`. To retain work
-across calls, open a [hub session](#long-sessions) with `session_open` or
-`POST /v1/session` and send its key in `x-clh-session` or the supported tool
-argument. `execute_step` accepts a `destination` argument, with
-`X-SAP-Destination` as its fallback.
+The session fixes the destination when it has one. Otherwise, `execute_step`
+uses its `destination` argument or falls back to `X-SAP-Destination`.
+JSON-RPC errors and tool results with `isError: true` can arrive with HTTP 200.
 
 Authentication failures return HTTP 401 or 403. When an unnamed step cannot
 find any configured destinations, the HTTP response is 503 with a JSON-RPC
@@ -642,10 +659,10 @@ The two credential refusals use the shape of every SAP credential failure:
 session and opens a new one; the chat history and session collections stay.
 
 **Agent MCP.** On `/mcp/agent/stream/http` the same session is reached through
-tools: `session_open({ destination? })` returns `{ session, ttlSeconds,
-destination }`, `execute_step({ session, task, destination?, worker? })` runs in it (a
-`destination` other than the session's is refused), and
-`session_close({ session })` closes it. Errors come back as tool errors with the
+tools. `session_open({ destination? })` returns `{ session, ttlSeconds,
+destination }` in the tool's text content. `execute_step({ task, destination?, worker?, session? })`
+requires the key in `x-clh-session` or `session` and uses the session's destination
+when set. Call `session_close({ session })` to close it. Errors come back as tool errors with the
 codes above.
 
 Agent MCP lists 26 tools: the fourteen RAG tools, `list_destinations`,
@@ -695,10 +712,9 @@ described above. For a multi-model tool result, use the entries in `usage.models
 
 **Session script and resource tools.** RunScript, GetScriptRun, StopScript,
 WriteResource, WriteScript, ReadResource, ListResources and DiscardResource
-require an open hub session. They do not change SAP themselves; a script run
-by RunScript changes SAP only through the tools its caller may call directly.
-WriteScript
-takes `{ "script": "return args.value;" }` and returns the script resource
+require an open hub session. RunScript applies the caller's role, profile and
+access restrictions to each SAP tool in the script catalogue, including the
+abapGit tools. WriteScript takes `{ "script": "return args.value;" }` and returns the script resource
 reference (`uri`, `kind: "script"`, `scope: "session"`, `mime_type`, `bytes`).
 Save a reusable program once and call RunScript with `script_uri` and `args`
 for subsequent runs. WriteResource remains available for transfer payloads,
@@ -856,8 +872,8 @@ session — the shape differs, since only the OpenAI and RAG envelopes carry a
 | `/v1/messages` | `{ type: 'error', error: { type: 'invalid_request_error', message } }` — no `code` field |
 | `/v1/rag/*` | `{ error: { message, code: 'session_closed' } }` — no `type` field |
 
-`execute_step` has no such path: it issues no cookie, so there is no session for
-it to close. The next request carrying the old cookie is given a new session.
+`execute_step` uses an explicit hub session key. Use `session_close` to close it.
+The next chat request carrying an expired cookie is given a new session.
 
 **Retention.** With `LLM_GATEKEEPER_MAX_RETAINED_SESSIONS` set, creating a
 session-scoped collection when every place is taken by something running is
@@ -953,24 +969,8 @@ Cloud LLM Hub implements the Model Context Protocol (MCP) specification. All MCP
 - `initialize` - Negotiate the protocol version and capabilities
 - `ping` - Health check
 
-### MCP Tool Examples
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "tools/call",
-  "params": {
-    "name": "execute_step",
-    "arguments": {
-      "task": "List the classes in package Z_EXAMPLE and summarize their purpose.",
-      "destination": "<destination-name>"
-    }
-  }
-}
-```
-
-See [MCP Connection](../usage/MCP_CONNECTION.md) for client configuration.
+See the [session and tool call example](#11-agent-mcp) and the
+[MCP client configuration](../usage/MCP_CONNECTION.md).
 
 ---
 

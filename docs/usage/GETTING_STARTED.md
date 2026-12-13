@@ -79,7 +79,9 @@ Copy [the Cline destination template](../templates/mcp-config/cloud-destination.
 Use a client configuration that supports Stream-HTTP and points to
 `https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http`.
 
-**That's it!** You're now connected to your SAP ABAP system via MCP.
+Open a hub session with `session_open` before using `execute_step`. Pass the
+returned key as `x-clh-session` or the tool's `session` argument, then call
+`session_close` when you finish. See the [MCP connection flow](MCP_CONNECTION.md#connection-flow).
 
 ## 🎨 Common Use Cases
 
@@ -234,7 +236,12 @@ analyze:
 
 **HTTP Request Node Configuration:**
 
-1. **Create HTTP Request Node:**
+1. **Open a hub session.** Use an HTTP Request node with the endpoint and
+   headers below, omitting `x-clh-session`. Send a `tools/call` with
+   `"params":{"name":"session_open","arguments":{}}`. Parse the `session` key
+   from the JSON text in `result.content[0].text` and pass it to the next node.
+
+2. **Configure the execute step HTTP Request node.**
    - Method: `POST`
    - URL: `https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http`
    - Headers:
@@ -243,11 +250,12 @@ analyze:
        "Authorization": "Bearer {{ $env.MCP_XSUAA_TOKEN }}",
        "X-SAP-Destination": "<destination-name>",
        "Content-Type": "application/json",
-       "Accept": "application/json, text/event-stream"
+       "Accept": "application/json, text/event-stream",
+       "x-clh-session": "{{ $json.session }}"
      }
      ```
 
-2. **MCP Request Body:**
+3. **Send the MCP request body.**
 
    ```json
    {
@@ -261,15 +269,14 @@ analyze:
    }
    ```
 
-3. **Response Handling:**
-   - Parse JSON response
-   - Extract `result` field
-   - Use in subsequent nodes
+4. **Close the hub session.** On both success and failure, send a `tools/call`
+   for `session_close` with the same key in `arguments.session`. Process the
+   step's `result` after closing.
 
 **Workflow Example:**
 
 ```
-Trigger → HTTP Request (MCP) → Process Results → Send Notification
+Trigger → Open Session → Execute Step → Close Session → Process Result
 ```
 
 **Benefits:**
@@ -286,27 +293,40 @@ Trigger → HTTP Request (MCP) → Process Results → Send Notification
 **Stream-HTTP Example:**
 
 ```javascript
-const response = await fetch('https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http', {
-  method: 'POST',
-  headers: {
-    Authorization: 'Bearer YOUR_TOKEN',
-    'X-SAP-Destination': '<destination-name>',
-    Accept: 'application/json, text/event-stream',
-    'Content-Type': 'application/json',
-  },
-  body: JSON.stringify({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: {
-      name: 'execute_step',
-      arguments: { task: 'List classes in package Z_EXAMPLE.' },
+const endpoint = 'https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http';
+async function call(id, name, args, session) {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer YOUR_TOKEN',
+      'X-SAP-Destination': '<destination-name>',
+      Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json',
+      ...(session && { 'x-clh-session': session }),
     },
-  }),
-});
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  const body = await response.json();
+  if (!response.ok || body.error || body.result?.isError) {
+    throw new Error(`${name} failed (HTTP ${response.status})`);
+  }
+  return body.result;
+}
 
-if (!response.ok) throw new Error(`Agent MCP returned HTTP ${response.status}`);
-console.log(await response.json());
+const opened = await call(1, 'session_open', {});
+const { session } = JSON.parse(opened.content[0].text);
+try {
+  console.log(await call(2, 'execute_step', {
+    task: 'List classes in package Z_EXAMPLE.',
+  }, session));
+} finally {
+  await call(3, 'session_close', { session });
+}
 ```
 
 ## 🎛️ Chat UI & Destination Switching *(v2.2+)*

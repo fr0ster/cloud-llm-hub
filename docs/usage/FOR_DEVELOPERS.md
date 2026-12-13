@@ -16,9 +16,11 @@ What Cloud LLM Hub provides for integration with your services.
 
 ## SAP tasks through agent MCP
 
-Connect to `/mcp/agent/stream/http` and call `execute_step` with a task and
-destination. The hub's executor selects and calls ABAP handlers using the
-caller's tool permissions and SAP credentials.
+Connect to `/mcp/agent/stream/http` and open a hub session with `session_open`.
+Pass its key in `x-clh-session` when calling `execute_step`. The hub's executor
+selects ABAP handlers using the caller's tool permissions and SAP credentials.
+Call `session_close` with the key when you finish. See the
+[MCP connection flow](MCP_CONNECTION.md#connection-flow).
 
 ## Calling the LLM agent through HTTP
 

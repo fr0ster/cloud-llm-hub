@@ -100,7 +100,8 @@ This is not a retry-able condition. Get the role assigned, or use a tool your ro
 | `Authorization`     | Yes      | `Bearer <XSUAA_JWT_TOKEN>`              |
 | `Content-Type`      | Yes      | `application/json`                       |
 | `Accept`            | Yes      | `application/json, text/event-stream`    |
-| `X-SAP-Destination` | For SAP tasks without a `destination` argument | Default BTP destination |
+| `X-SAP-Destination` | To select a destination when opening a session or running a step in a session without a destination | Configured BTP destination |
+| `x-clh-session` | Required by `execute_step` unless its `session` argument is supplied | Key from `session_open` or `POST /v1/session` |
 
 ## Connection Flow
 
@@ -127,9 +128,8 @@ curl -X POST "$BASE_URL/mcp/agent/stream/http" \
   }'
 ```
 
-The transport issues no `Mcp-Session-Id`. To keep context and a SAP connection
-across steps, call `session_open` and pass its key in `x-clh-session` or the
-supported tool argument. Call `session_close` to release the session.
+The transport issues no `Mcp-Session-Id`. Each `execute_step` call requires a
+live hub session owned by the caller, including a single step.
 
 ### Step 2: List Available Tools
 
@@ -145,7 +145,19 @@ curl -X POST "$BASE_URL/mcp/agent/stream/http" \
 The result includes `list_destinations`, `execute_step`, session and
 orchestration tools, and role-appropriate RAG operations.
 
-### Step 3: Call a Tool
+### Step 3: Open a Hub Session
+
+```bash
+SESSION=$(curl -fsS "$BASE_URL/mcp/agent/stream/http" \
+  -H "Authorization: Bearer $JWT" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "X-SAP-Destination: $SAP_DESTINATION" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"session_open","arguments":{}}}' |
+  jq -er '.result.content[0].text | fromjson | .session')
+```
+
+### Step 4: Execute a Step
 
 ```bash
 curl -X POST "$BASE_URL/mcp/agent/stream/http" \
@@ -153,9 +165,10 @@ curl -X POST "$BASE_URL/mcp/agent/stream/http" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -H "X-SAP-Destination: $SAP_DESTINATION" \
+  -H "x-clh-session: $SESSION" \
   -d '{
     "jsonrpc": "2.0",
-    "id": "3",
+    "id": "4",
     "method": "tools/call",
     "params": {
       "name": "execute_step",
@@ -164,6 +177,19 @@ curl -X POST "$BASE_URL/mcp/agent/stream/http" \
       }
     }
   }'
+```
+
+### Step 5: Close the Hub Session
+
+Run this request when you finish, including after a failed step.
+
+```bash
+curl -fsS "$BASE_URL/mcp/agent/stream/http" \
+  -H "Authorization: Bearer $JWT" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d "$(jq -nc --arg session "$SESSION" \
+    '{jsonrpc:"2.0",id:5,method:"tools/call",params:{name:"session_close",arguments:{session:$session}}}')"
 ```
 
 ## Connecting AI Assistants
@@ -216,16 +242,13 @@ In `claude_desktop_config.json`:
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
+const headers = new Headers({
+  Authorization: `Bearer ${XSUAA_JWT_TOKEN}`,
+  'X-SAP-Destination': '<destination-name>',
+});
 const transport = new StreamableHTTPClientTransport(
   new URL('https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http'),
-  {
-    requestInit: {
-      headers: {
-        'Authorization': `Bearer ${XSUAA_JWT_TOKEN}`,
-        'X-SAP-Destination': '<destination-name>',
-      },
-    },
-  }
+  { requestInit: { headers } },
 );
 
 const client = new Client({ name: 'my-client', version: '1.0.0' }, {});
@@ -234,11 +257,29 @@ await client.connect(transport);
 const tools = await client.listTools();
 console.log(`Available tools: ${tools.tools.length}`);
 
-const result = await client.callTool({
-  name: 'execute_step',
-  arguments: { task: 'Find classes matching ZCL_* and summarize their purpose.' },
+const opened = await client.callTool({
+  name: 'session_open',
+  arguments: {},
 });
-console.log(result);
+const content = opened.content.find((item) => item.type === 'text');
+if (opened.isError || !content) throw new Error('Could not open a hub session');
+const { session } = JSON.parse(content.text);
+headers.set('x-clh-session', session);
+try {
+  const result = await client.callTool({
+    name: 'execute_step',
+    arguments: { task: 'Find classes matching ZCL_* and summarize their purpose.' },
+  });
+  if (result.isError) throw new Error('The SAP step failed');
+  console.log(result);
+} finally {
+  const closed = await client.callTool({
+    name: 'session_close',
+    arguments: { session },
+  });
+  await client.close();
+  if (closed.isError) throw new Error('Could not close the hub session');
+}
 ```
 
 **Reference:** [@modelcontextprotocol/sdk](https://www.npmjs.com/package/@modelcontextprotocol/sdk)

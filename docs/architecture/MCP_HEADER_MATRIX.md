@@ -9,7 +9,8 @@ and Cloud Connector location in the destination itself.
 | Header | When to send | Value |
 | --- | --- | --- |
 | `Authorization` | For authenticated hub requests | Hub bearer token, or Basic credentials for a development user when mocked authentication is enabled |
-| `X-SAP-Destination` | To select a destination for an SAP-backed call | The configured destination name. `execute_step` can also select a destination with its `destination` argument |
+| `X-SAP-Destination` | To select a destination for an SAP-backed call | The configured destination name. `execute_step` can select a destination with its `destination` argument when the session has no destination |
+| `x-clh-session` | For `execute_step` unless its `session` argument is supplied | The caller's live hub session key |
 | `X-SAP-Login` and `X-SAP-Password` | For Cloud Connector destinations that require caller credentials and for `NoAuthentication`. A complete pair can override destination-managed authentication where supported | The caller's SAP username and password |
 | `X-SAP-Client` | Optional | A per-request override for the destination's SAP client |
 | `X-SAP-System-Type` | Optional | `onprem`, `cloud` or `legacy`. The destination's `SAP_SYSTEM_TYPE` applies when the header is absent. The default is `onprem` |

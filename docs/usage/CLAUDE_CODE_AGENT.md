@@ -242,8 +242,10 @@ includes RAG tools, destination and session tools, `execute_step`, and eight
 orchestration tools: `plan_create`, `plan_revise`, `plan_get`, `plan_update`,
 `delegate_task`, `get_task`, `list_tasks`, `stop_task`.
 
-Open a session with `session_open` and pass the returned `session` key to keep a
-plan and task board. Use `plan_create` to author a plan, `delegate_task` to start a
+Open a hub session with `session_open` and pass its key in `x-clh-session` or
+the tool's `session` argument for every `execute_step` call and to keep a plan
+and task board. Call `session_close` with the key when finished.
+Use `plan_create` to author a plan, `delegate_task` to start a
 worker, and `get_task` / `list_tasks` to follow it. `plan_revise` calls the stateless
 author for substantial changes; `plan_update` edits plan state directly. The former
 `get_plan` / `update_plan` names have no aliases. Planning without a session returns

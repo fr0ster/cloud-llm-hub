@@ -1,19 +1,23 @@
 import { resolveExposition } from '../../srv/lib/exposition';
 import { scriptAllowedToolNames } from '../../srv/lib/raw-handler-registry';
 import { assertToolAllowed } from '../../srv/lib/tool-authorization';
-import { buildRawToolExpositionMap } from '../../srv/lib/tool-exposition-map';
+import {
+  buildRawToolExpositionMap,
+  buildToolExpositionMap,
+} from '../../srv/lib/tool-exposition-map';
 
 it.each(['cloud', 'onprem'] as const)(
   'classifies script-visible abapGit tools on %s by role',
   async (systemType) => {
     const reader = resolveExposition(['MCP_Reader']);
+    const directLookup = buildToolExpositionMap();
     const lookup = buildRawToolExpositionMap();
 
     for (const role of ['MCP_Reader', 'MCP_Developer']) {
       const exposition = resolveExposition([role]);
       const allowed = scriptAllowedToolNames(
         exposition,
-        (name) => assertToolAllowed(name, lookup.get(name), exposition),
+        (name) => assertToolAllowed(name, directLookup.get(name), exposition),
         systemType,
       );
       const tools = [...allowed].map((name) => ({ name }));

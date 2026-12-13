@@ -33,6 +33,7 @@ import { revisionPlanSchema } from './lib/dialogue-store';
 import { leaseSession } from './lib/gatekeeper';
 import { captureTokenUsage, clientRunFailure } from './lib/llm-failure';
 import { longSessions } from './lib/long-session';
+import { resolveRequestSystem } from './lib/request-system-context';
 import type { LongSessionRequest } from './lib/session-connection';
 import { resolveSession } from './lib/session-lifecycle';
 import { isRefusal } from './lib/session-retention';
@@ -178,21 +179,28 @@ export async function executeOrchestrationTool(
           };
           const started = Date.now();
           const spend = captureTokenUsage();
-          const result = await spend.run(() =>
-            runWithCallerExposition(
-              caller.exposition,
-              () =>
-                handle.session.callTool(
-                  name,
-                  name === 'plan_revise'
-                    ? Object.fromEntries(
-                        Object.entries(input).filter(([key]) => key !== 'plan'),
-                      )
-                    : input,
-                  options,
+          const { abapGitRemote } = resolveRequestSystem(req.headers);
+          const result = await handle.factory.withAbapGitRemote(
+            abapGitRemote,
+            () =>
+              spend.run(() =>
+                runWithCallerExposition(
+                  caller.exposition,
+                  () =>
+                    handle.session.callTool(
+                      name,
+                      name === 'plan_revise'
+                        ? Object.fromEntries(
+                            Object.entries(input).filter(
+                              ([key]) => key !== 'plan',
+                            ),
+                          )
+                        : input,
+                      options,
+                    ),
+                  handle.factory.systemType(handle.destination),
                 ),
-              handle.factory.systemType(handle.destination),
-            ),
+              ),
           );
           const usage = timedUsageToWire(spend.usage(), Date.now() - started);
           if (!result.ok) {

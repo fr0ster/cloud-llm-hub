@@ -87,14 +87,37 @@ Accept: application/json, text/event-stream
 
 {"jsonrpc":"2.0","id":"2","method":"tools/list"}
 
-### Agent MCP - Execute a step
+### Agent MCP - Open the hub session before executing a step
+# @name openHubSession
 POST {{baseUrl}}/mcp/agent/stream/http
 Authorization: {{authBasic}}
 Content-Type: application/json
 X-SAP-Destination: {{destination}}
 Accept: application/json, text/event-stream
 
-{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"name":"execute_step","arguments":{"task":"List the includes of class ZCL_TEST."}}}
+{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"name":"session_open","arguments":{"destination":"{{destination}}"}}}
+
+### Copy session from the JSON text in result.content[0].text
+@hubSession = <paste-session-key-here>
+
+### Agent MCP - Execute a step
+POST {{baseUrl}}/mcp/agent/stream/http
+Authorization: {{authBasic}}
+Content-Type: application/json
+X-SAP-Destination: {{destination}}
+Accept: application/json, text/event-stream
+x-clh-session: {{hubSession}}
+
+{"jsonrpc":"2.0","id":"4","method":"tools/call","params":{"name":"execute_step","arguments":{"task":"List the includes of class ZCL_TEST."}}}
+
+### Agent MCP - Close the hub session even if the step failed
+POST {{baseUrl}}/mcp/agent/stream/http
+Authorization: {{authBasic}}
+Content-Type: application/json
+X-SAP-Destination: {{destination}}
+Accept: application/json, text/event-stream
+
+{"jsonrpc":"2.0","id":"5","method":"tools/call","params":{"name":"session_close","arguments":{"session":"{{hubSession}}"}}}
 
 ##########################################
 # Auth Service (OData V4)

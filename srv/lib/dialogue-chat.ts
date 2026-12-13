@@ -42,6 +42,7 @@ import { NoMessageFilter, stripNoMessage } from './no-message';
 import { callOptionsFor } from './rag-caller';
 import { userTextOf } from './rag-context-marker';
 import { requestStart } from './request-start';
+import { resolveRequestSystem } from './request-system-context';
 import { extractText } from './session-turns';
 import { hasUnansweredSapWrite } from './tool-journal';
 import { responseMeasurement } from './usage/request-records';
@@ -166,17 +167,20 @@ export function dialogueChat(
       resolveResponseEnded();
     });
     const originalSend = handle.session.send.bind(handle.session);
+    const { abapGitRemote } = resolveRequestSystem(req.headers);
     const send: typeof originalSend = (text, options) =>
-      turnSource.run(
-        req.headers['x-clh-client'] === 'webui' ? 'webui' : 'api',
-        () =>
-          clientTurnId.run(
-            validatedClientTurnId(req.headers['x-clh-turn-id']),
-            () =>
-              clientTurnMessages.run(messages, () =>
-                originalSend(text, options),
-              ),
-          ),
+      handle.factory.withAbapGitRemote(abapGitRemote, () =>
+        turnSource.run(
+          req.headers['x-clh-client'] === 'webui' ? 'webui' : 'api',
+          () =>
+            clientTurnId.run(
+              validatedClientTurnId(req.headers['x-clh-turn-id']),
+              () =>
+                clientTurnMessages.run(messages, () =>
+                  originalSend(text, options),
+                ),
+            ),
+        ),
       );
     return {
       send,

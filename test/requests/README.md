@@ -134,6 +134,10 @@ Both files use variables at the top that you can customize:
 
 - `POST /mcp/agent/stream/http` - Agent MCP over Streamable HTTP
 
+Send the session-open request before the execute-step request. Copy the
+`session` key from the JSON text in `result.content[0].text` into `@hubSession`
+and send the session-close request when finished, including after a failed step.
+
 ### Auth Service (OData V4)
 
 - `GET /odata/v4/auth/CheckAuth()` - Check authentication

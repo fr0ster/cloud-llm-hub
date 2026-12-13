@@ -111,7 +111,10 @@ import {
   plannerSessionOptions,
 } from './planner-memory';
 import { bindCaller, callOptionsFor } from './rag-caller';
-import { runWithRequestSystem } from './request-system-context';
+import {
+  type RequestSystem,
+  runWithRequestSystem,
+} from './request-system-context';
 import { clearRoleModels, getRoleModels } from './role-model-settings';
 import {
   chatResponseModel,
@@ -153,6 +156,7 @@ interface TurnCaller {
   ragCaller?: RagCaller;
   userId: string;
   identity: RagCallerIdentity;
+  abapGitRemote?: RequestSystem['abapGitRemote'];
 }
 
 interface HistoryTurn {
@@ -577,13 +581,14 @@ async function open(
       status?: string;
     },
   >(
+    abapGitRemote: RequestSystem['abapGitRemote'],
     run: (lease: ConnectionLease, pipeline: PipelineSession) => Promise<T>,
   ): Promise<T> {
     let lease: ConnectionLease | undefined;
     let pipeline: PipelineSession | undefined;
     let healthy = false;
     try {
-      lease = await pool.acquire(lifetime.signal);
+      lease = await pool.acquire(lifetime.signal, abapGitRemote);
       const admission = await admitBackground(userId, key, lifetime.signal);
       if (!('admitted' in admission))
         throw new Error(
@@ -907,7 +912,8 @@ async function open(
     const origin = callers[0];
     eventCaller = origin
       ? {
-          ...origin,
+          userId: origin.userId,
+          ragCaller: origin.ragCaller,
           identity: {
             ...origin.identity,
             userMcpSession: callers.every(
@@ -956,6 +962,7 @@ async function open(
           userId: getRequestUserId() ?? userId,
           ragCaller: trustedCaller.getStore() ?? boundCaller.value,
           identity: dialogueIdentity(),
+          abapGitRemote: factory.abapGitRemote,
         });
       }
       if (
@@ -1285,23 +1292,25 @@ async function open(
                     trustedCaller.run(
                       caller.ragCaller ?? options.caller ?? boundCaller.value,
                       () =>
-                        plannerTrace.run(turn, () =>
-                          withWriteActions(
-                            () => journalForTurn(turn.traceId).values(),
-                            () =>
-                              runWithCallerExposition(
-                                factory.exposition,
-                                () =>
-                                  decoratePlanner(planner).process(input, {
-                                    ...options,
-                                    ...callOptionsFor(
-                                      caller.ragCaller ??
-                                        options.caller ??
-                                        boundCaller.value,
-                                    ),
-                                  }),
-                                factory.systemType(destination),
-                              ),
+                        factory.withAbapGitRemote(caller.abapGitRemote, () =>
+                          plannerTrace.run(turn, () =>
+                            withWriteActions(
+                              () => journalForTurn(turn.traceId).values(),
+                              () =>
+                                runWithCallerExposition(
+                                  factory.exposition,
+                                  () =>
+                                    decoratePlanner(planner).process(input, {
+                                      ...options,
+                                      ...callOptionsFor(
+                                        caller.ragCaller ??
+                                          options.caller ??
+                                          boundCaller.value,
+                                      ),
+                                    }),
+                                  factory.systemType(destination),
+                                ),
+                            ),
                           ),
                         ),
                     ),
@@ -1694,13 +1703,15 @@ async function open(
           };
         },
         async wrapRun(task, run) {
-          // TaskBoard starts execution in the scheduling planner scope; its
-          // async context survives pool waits and later user turns.
-          const caller = taskCallers.get(task.id) ?? {
+          // A queued task keeps the remote from the request that delegated it.
+          const taskCaller = taskCallers.get(task.id);
+          const { abapGitRemote, ...caller } = taskCaller ?? {
             ragCaller: trustedCaller.getStore() ?? boundCaller.value,
             userId: getRequestUserId() ?? userId,
             identity: dialogueIdentity(),
+            abapGitRemote: undefined,
           };
+          if (taskCaller) delete taskCaller.abapGitRemote;
           const turn = plannerTrace.getStore();
           const journal = currentJournal();
           const startedAt = Date.now();
@@ -1721,40 +1732,42 @@ async function open(
           traces.add(traceId);
           emitTask(task);
           try {
-            const result = await runAdmitted(async (acquiredLease, pipeline) =>
-              scope.run(
-                {
-                  lease: acquiredLease,
-                  pipeline,
-                  traceId,
-                  journal: journalForTurn(
-                    turn?.active ? turn.traceId : undefined,
-                    journal,
-                  ),
-                  taskId: task.id,
-                  ...caller,
-                  ragCaller: caller.ragCaller ?? boundCaller.value,
-                },
-                () =>
-                  runWithContextCapture(
-                    { component: 'other', taskId: task.id, sessionKey: key },
-                    // Workers report spend on TaskRecord, outside the planner bucket.
-                    () =>
-                      spend.run(() =>
-                        withWorkerActivity(
-                          taskActivity(
-                            task.id,
-                            task.worker,
-                            (action) => {
-                              session?.noteActivity(task.id, action);
-                            },
-                            emit,
+            const result = await runAdmitted(
+              abapGitRemote,
+              async (acquiredLease, pipeline) =>
+                scope.run(
+                  {
+                    lease: acquiredLease,
+                    pipeline,
+                    traceId,
+                    journal: journalForTurn(
+                      turn?.active ? turn.traceId : undefined,
+                      journal,
+                    ),
+                    taskId: task.id,
+                    ...caller,
+                    ragCaller: caller.ragCaller ?? boundCaller.value,
+                  },
+                  () =>
+                    runWithContextCapture(
+                      { component: 'other', taskId: task.id, sessionKey: key },
+                      // Workers report spend on TaskRecord, outside the planner bucket.
+                      () =>
+                        spend.run(() =>
+                          withWorkerActivity(
+                            taskActivity(
+                              task.id,
+                              task.worker,
+                              (action) => {
+                                session?.noteActivity(task.id, action);
+                              },
+                              emit,
+                            ),
+                            run,
                           ),
-                          run,
                         ),
-                      ),
-                  ),
-              ),
+                    ),
+                ),
             );
             const healthy =
               !lifetime.signal.aborted &&
@@ -1915,6 +1928,7 @@ async function open(
       userId: getRequestUserId() ?? userId,
       ragCaller: options.caller ?? boundCaller.value,
       identity: dialogueIdentity(),
+      abapGitRemote: factory.abapGitRemote,
     });
     // The library can drain several users and task events in one async chain.
     // The turn and TaskBoard callbacks own their spend independently.
@@ -1982,9 +1996,10 @@ async function open(
     },
     drainPending,
     async runStep(run) {
+      const abapGitRemote = factory.abapGitRemote;
       const release = await sharedExecutorPool()?.acquire(lifetime.signal);
       try {
-        return await runAdmitted((lease, pipeline) =>
+        return await runAdmitted(abapGitRemote, (lease, pipeline) =>
           runWithRequestSystem(lease.system, () =>
             runWithRequestConnection(
               lease.connection,

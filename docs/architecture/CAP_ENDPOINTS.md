@@ -61,7 +61,9 @@ These endpoints are registered directly in Express and bypass CAP's OData layer.
 `requireMcpRole` requires `MCP_Reader` or `MCP_Developer`. Send
 `Content-Type: application/json` and `Accept: application/json, text/event-stream`.
 Use `tools/list` for discovery, `list_destinations` for SAP destinations,
-and `execute_step` for SAP work. The transport issues no `Mcp-Session-Id`.
+and `execute_step` for SAP work. Open a hub session with `session_open`, pass its
+key in `x-clh-session` when executing a step, and close it with `session_close`.
+The transport issues no `Mcp-Session-Id`.
 See [Agent MCP](API_REFERENCE.md#11-agent-mcp) for session and tool details.
 
 ## Important Rules for OData V4

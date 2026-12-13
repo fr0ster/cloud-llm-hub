@@ -238,7 +238,12 @@ Additional Properties:
   sap-client=100
 ```
 
-**HTTP Request to cloud-llm-hub:**
+**HTTP Request to cloud-llm-hub**
+
+Use the [session lifecycle](../usage/MCP_CONNECTION.md#connection-flow) for
+both destination types below. Call `session_open` on the selected destination,
+copy its key to `x-clh-session` for `execute_step`, then use `session_close`
+with that key after the step.
 
 ```http
 POST /mcp/agent/stream/http
@@ -248,6 +253,7 @@ Accept: application/json, text/event-stream
 X-SAP-Destination: <destination-name>
 X-SAP-Client: 100
 Authorization: Bearer <user-jwt-token>
+x-clh-session: <hub-session-key>
 
 {
   "jsonrpc": "2.0",
@@ -311,6 +317,7 @@ Authorization: Bearer <user-jwt-token>
 X-SAP-Login: <sap-login>
 X-SAP-Password: <sap-password>
 X-SAP-Destination: <destination-name>
+x-clh-session: <hub-session-key>
 
 {
   "jsonrpc": "2.0",

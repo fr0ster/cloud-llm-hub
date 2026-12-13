@@ -153,7 +153,11 @@ beforeEach(() => {
       new TrustResolver(undefined, undefined, parseTrustDefaults(undefined)),
     attachments: turnContext,
     replies: new WeakMap(),
-    factory: { refresh },
+    factory: {
+      refresh,
+      withAbapGitRemote: <T>(_remote: object | undefined, run: () => T): T =>
+        run(),
+    },
     drainPending: async () => {},
     hasSubscribers: () => true,
     state: () => ({ settledSeq: 0, lastFailedSeq: 0 }),

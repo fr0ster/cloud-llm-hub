@@ -12,8 +12,9 @@ node test/abap-connection.test.js
 ```
 
 The check uses `TEST_BASE_URL` (default `http://localhost:4004`). It initializes
-the agent MCP at `POST /mcp/agent/stream/http` and sends a SAP read task through
-`execute_step`.
+the agent MCP at `POST /mcp/agent/stream/http`, opens a hub session and sends a
+SAP read task through `execute_step` with the key in `x-clh-session`. It closes
+the session after the step, including on failure.
 
 ## Role exposition integration
 

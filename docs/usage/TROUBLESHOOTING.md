@@ -390,8 +390,9 @@ cf restage cloud-llm-hub-srv
 
 **3. Verify the destination name**
 
-Check `list_destinations` and pass the exact name as the `execute_step`
-`destination` argument or the `X-SAP-Destination` header.
+Check `list_destinations` and use the exact name for `session_open`. Send the
+returned key in `x-clh-session` on `execute_step` and close it with
+`session_close`. See the [MCP connection flow](MCP_CONNECTION.md#connection-flow).
 
 ---
 

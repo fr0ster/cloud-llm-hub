@@ -896,6 +896,68 @@ test('delegated worker has system, session, owner, an empty history scope, admis
   expect(lease.connection).toBe(connection);
   await lease.release(true);
 });
+test('queued dialogue workers keep only their originating request’s abapGit remote', async () => {
+  const { h } = await ready();
+  await ready('bob');
+  const observed: Array<{
+    session: ReturnType<typeof getRequestSessionId>;
+    remote: NonNullable<ReturnType<typeof getRequestContext>>['abapGitRemote'];
+  }> = [];
+  const finished = deferred();
+  mockRun.mockImplementation(async () => {
+    observed.push({
+      session: getRequestSessionId(),
+      remote: getRequestContext()?.abapGitRemote,
+    });
+    if (observed.length === 3) finished.resolve();
+    return { output: 'read done' };
+  });
+  const send = (
+    userId: string,
+    key: string,
+    headers: Record<string, string>,
+  ) => {
+    const req = fakeReq({});
+    Object.assign(req.headers, { authorization: 'Bearer test', ...headers });
+    return dialogueChat(
+      typedRequest(req),
+      userId,
+      { userId, key, createdAt: 0, lastActivity: 0, revived: false },
+      'TEST',
+      typedResponse(fakeRes()),
+    ).process([{ role: 'user', content: 'Read repository' }]);
+  };
+  const remote = {
+    url: 'https://git.invalid/team/repo.git',
+    user: 'git-user',
+    token: 'git-token',
+  };
+  const release = await requiredExecutorPool().acquire();
+  try {
+    expect(
+      await send('alice', 'key', {
+        'x-abapgit-remote': remote.url,
+        'x-abapgit-user': remote.user,
+        'x-abapgit-token': remote.token,
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await send('alice', 'key', {})).toMatchObject({ ok: true });
+    expect(await send('bob', 'bob-key', {})).toMatchObject({ ok: true });
+  } finally {
+    release();
+  }
+  await finished.promise;
+  expect(observed).toEqual([
+    { session: 'key', remote },
+    { session: 'key', remote: undefined },
+    { session: 'bob-key', remote: undefined },
+  ]);
+  expect(
+    JSON.stringify(await getDialogueStoreBackend().load('alice', 'key')),
+  ).not.toContain(remote.token);
+  expect(JSON.stringify(h.factory)).not.toContain(remote.token);
+});
+
 test('dialogue gives the coordinator failed write facts and compact read citations without changing answers', async () => {
   const answer = 'I created domain ZREQ.';
   mockBackgroundAnswer = answer;

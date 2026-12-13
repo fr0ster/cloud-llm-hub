@@ -1,6 +1,8 @@
 import { withoutDenied } from '@mcp-abap-adt/lib';
 import {
   AbapGitHandlersGroup,
+  abapGitReadEntries,
+  abapGitWriteEntries,
   BackgroundRunHandlersGroup,
   type BaseHandlerGroup,
   CompositeHandlersRegistry,
@@ -39,35 +41,37 @@ export function rawHandlerRegistry(exposition: ExpositionLevel[]) {
 }
 
 /**
- * The tools a script's calls may reach: exactly those a direct call of the
- * same caller passes (`assertToolAllowed` against the raw policy map — the
- * roles, and on an agent path the active profile and a checker's read-only
- * ceiling, read where this is built). A script's calls skip the hub's own
- * call-time checks, so the registry the library gets is the whole boundary.
+ * The library tools a script may call under the caller's roles, active profile
+ * and read-only ceiling. These checks run when the registry is built because
+ * the script dispatch uses the library registry directly.
  */
 export function policyHandlerRegistry(exposition: ExpositionLevel[]) {
   return filteredRegistry(exposition, () => true);
 }
 
 /**
- * Snapshot the caller's direct-call gate, including session tools (which
- * are not part of the raw handler groups), on the caller's system type.
+ * Snapshot the caller's script tools on the caller's system type.
  */
 export function scriptAllowedToolNames(
   exposition: ExpositionLevel[],
   assertDirectAllowed: (name: string) => void,
   systemType?: SapEnvironment,
 ): ReadonlySet<string> {
-  const names = [
-    ...policyHandlerRegistry(exposition)
-      .getHandlerGroups()
-      .flatMap((group) => group.getHandlers())
-      .filter((entry) => servedOn(entry, systemType))
-      .map((entry) => entry.toolDefinition.name),
-    ...stateToolNames(),
-  ];
+  const libraryNames = policyHandlerRegistry(exposition)
+    .getHandlerGroups()
+    .flatMap((group) => group.getHandlers())
+    .filter((entry) => servedOn(entry, systemType))
+    .map((entry) => entry.toolDefinition.name);
+  const scriptOnly = new Set(
+    [...abapGitReadEntries(), ...abapGitWriteEntries()].map(
+      ({ toolDefinition }) => toolDefinition.name,
+    ),
+  );
+  // The library registry already applies role, profile and access checks to
+  // abapGit. The direct agent catalogue has no entries for those tools.
   return new Set(
-    names.filter((name) => {
+    [...libraryNames, ...stateToolNames()].filter((name) => {
+      if (scriptOnly.has(name)) return true;
       try {
         assertDirectAllowed(name);
         return true;
