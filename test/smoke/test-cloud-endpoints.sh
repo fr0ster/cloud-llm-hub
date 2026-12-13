@@ -155,7 +155,7 @@ echo ""
 # ==========================================
 echo "--- MCP Proxy (Stream HTTP) ---"
 
-# MCP Initialize (requires X-SAP-Destination header)
+# MCP Initialize
 MCP_INIT_BODY='{"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke-test","version":"1.0.0"}}}'
 printf "%-50s " "MCP: Initialize"
 http_code=$(curl -s -D /tmp/test_headers.txt -o /tmp/test_response.json -w "%{http_code}" \
@@ -165,7 +165,7 @@ http_code=$(curl -s -D /tmp/test_headers.txt -o /tmp/test_response.json -w "%{ht
   -H "X-SAP-Destination: $DESTINATION" \
   -X POST \
   --data "$MCP_INIT_BODY" \
-  "$BASE_URL/mcp/stream/http" 2>/dev/null || echo "000")
+  "$BASE_URL/mcp/agent/stream/http" 2>/dev/null || echo "000")
 if [ "$http_code" = "200" ]; then
   echo "PASS ($http_code)"
   PASS=$((PASS + 1))
@@ -176,34 +176,19 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# Extract session ID from response headers
-MCP_SESSION_ID=$(grep -i "mcp-session-id" /tmp/test_headers.txt 2>/dev/null | tr -d '\r' | awk '{print $2}' || true)
-
-if [ -n "$MCP_SESSION_ID" ]; then
-  echo "  Session ID: ${MCP_SESSION_ID:0:20}..."
-
-  # MCP List Tools (with session)
-  printf "%-50s " "MCP: List Tools"
-  http_code=$(curl -s -o /tmp/test_response.json -w "%{http_code}" \
-    -H "Authorization: $AUTH" \
-    -H "Content-Type: application/json" \
-    -H "Accept: application/json, text/event-stream" \
-    -H "X-SAP-Destination: $DESTINATION" \
-    -H "Mcp-Session-Id: $MCP_SESSION_ID" \
-    -X POST \
-    --data '{"jsonrpc":"2.0","id":"2","method":"tools/list"}' \
-    "$BASE_URL/mcp/stream/http" 2>/dev/null || echo "000")
-  if [ "$http_code" = "200" ]; then
-    tool_count=$(cat /tmp/test_response.json 2>/dev/null | grep -o '"name"' | wc -l || echo "?")
-    echo "PASS ($http_code, $tool_count tools)"
-    PASS=$((PASS + 1))
-  else
-    echo "FAIL (expected 200, got $http_code)"
-    FAIL=$((FAIL + 1))
-  fi
+printf "%-50s " "MCP: List Tools"
+http_code=$(curl -s -o /tmp/test_response.json -w "%{http_code}" \
+  -H "Authorization: $AUTH" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data '{"jsonrpc":"2.0","id":"2","method":"tools/list"}' \
+  "$BASE_URL/mcp/agent/stream/http" 2>/dev/null || echo "000")
+if [ "$http_code" = "200" ]; then
+  echo "PASS ($http_code)"
+  PASS=$((PASS + 1))
 else
-  echo "  SKIP: No session ID, skipping tools/list"
-  SKIP=$((SKIP + 1))
+  echo "FAIL (expected 200, got $http_code)"
+  FAIL=$((FAIL + 1))
 fi
 
 echo ""

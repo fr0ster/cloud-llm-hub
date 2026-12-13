@@ -288,19 +288,23 @@ test('WriteScript returns a user script resource reference that ReadResource can
   }
 });
 
-test('state bindings capture the agent admin role or the plain MCP role', async () => {
+test('state bindings capture the admin role from the request or the agent scope', async () => {
   const sessions = registry();
   const agent = open(sessions, 'agent-admin');
-  const plain = open(sessions, 'plain-admin');
+  const request = open(sessions, 'request-admin');
   const normal = open(sessions, 'normal-user');
   const connection = connectionFor('alice');
   const args = { kind: 'script', scope: 'global', text: 'return 1;' };
   const prior = cds.context;
   try {
     cds.context = {
-      user: new cds.User({ id: plain.userId, attr: {}, roles: ['MCP_Admin'] }),
+      user: new cds.User({
+        id: request.userId,
+        attr: {},
+        roles: ['MCP_Admin'],
+      }),
     } as typeof cds.context;
-    const direct = await call('WriteResource', args, plain, connection);
+    const direct = await call('WriteResource', args, request, connection);
     expect(direct.isError).not.toBe(true);
     expect(text(direct)).toContain('"scope":"global"');
 
@@ -319,7 +323,7 @@ test('state bindings capture the agent admin role or the plain MCP role', async 
     ).toBe(true);
   } finally {
     cds.context = prior;
-    for (const s of [agent, plain, normal])
+    for (const s of [agent, request, normal])
       await sessions.close(s.userId, s.key, 'explicit');
   }
 });
@@ -465,7 +469,7 @@ test('a checker script uses the hub read-only ceiling, not the library classific
   });
 });
 
-test('invalid arguments become an error answer for plain MCP', async (): Promise<void> => {
+test('invalid state tool arguments yield a diagnostic', async (): Promise<void> => {
   const session = open(registry(), 'alice');
   const pending = call('WriteResource', {}, session, connectionFor('alice'));
   const answer = await pending.catch(failureAnswer);

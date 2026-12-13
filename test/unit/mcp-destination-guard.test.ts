@@ -3,13 +3,12 @@ import {
   jsonRpcError,
   jsonRpcErrorFor,
   MCP_DESTINATION_ERROR_CODE,
-  mcpDestinationFailureMessage,
   mcpDestinationRefusal,
 } from '../../srv/lib/mcp-destination-guard';
 
 describe('mcpDestinationRefusal', () => {
   test('refuses an unnamed call when the subaccount has no destination', () => {
-    const r = mcpDestinationRefusal(false, false, []);
+    const r = mcpDestinationRefusal(false, []);
     expect(r?.reason).toBe('no_destinations');
     expect(r?.message).toContain('No SAP destinations are configured');
     expect(r?.message).toContain('Cloud Connector');
@@ -17,26 +16,16 @@ describe('mcpDestinationRefusal', () => {
 
   test('leaves a named destination to resolution, even off the discovery list', () => {
     // OAuth2 / Internet destinations are not in the discovery list but resolve.
-    expect(mcpDestinationRefusal(true, false, [])).toBeNull();
-    expect(mcpDestinationRefusal(true, false, ['DS1'])).toBeNull();
+    expect(mcpDestinationRefusal(true, [])).toBeNull();
+    expect(mcpDestinationRefusal(true, ['DS1'])).toBeNull();
   });
 
   test('lets a call without a destination through when some exist', () => {
-    expect(mcpDestinationRefusal(false, false, ['DS1'])).toBeNull();
-  });
-
-  test('never refuses a direct (x-sap-url) call', () => {
-    expect(mcpDestinationRefusal(false, true, [])).toBeNull();
+    expect(mcpDestinationRefusal(false, ['DS1'])).toBeNull();
   });
 });
 
 describe('MCP destination error bodies', () => {
-  test('failure message names the destination and what to check', () => {
-    const m = mcpDestinationFailureMessage('DS1', 'connect ECONNREFUSED');
-    expect(m).toContain('"DS1" failed: connect ECONNREFUSED');
-    expect(m).toContain('Cloud Connector');
-  });
-
   test('jsonRpcError keeps the request id, null when absent', () => {
     expect(jsonRpcError(7, 'm', { reason: 'x' })).toEqual({
       jsonrpc: '2.0',

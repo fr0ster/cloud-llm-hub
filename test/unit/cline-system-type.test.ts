@@ -1,158 +1,112 @@
-/**
- * tools/update-cline-connection.js declares the system type, never infers it:
- * the templates that dial ABAP Cloud (direct-jwt, cloud-internet) state
- * `systemType: cloud`, direct-basic states `onprem`, and the header follows
- * the declaration — a JWT alone does not make a connection cloud.
- */
-
+import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
 
-// The tool is a CommonJS script.
+interface DestinationConfig {
+  mcpConnection: { endpoint: string; definition: object };
+  abapConnection: {
+    mode: string;
+    destination: { name: string };
+    systemType?: string;
+    client?: string;
+    auth?: { type: string; username: string; password: string };
+  };
+}
+
 const tool = require('../../tools/update-cline-connection.js') as {
-  applySapConfigToHeaders: (
-    headers: Record<string, string>,
-    sapConfig: Record<string, string | undefined>,
-    overrides: Record<string, string | undefined>,
-  ) => { updated: string[] };
   buildConnectionConfigFromNewSchema: (
-    raw: unknown,
+    raw: DestinationConfig,
     name: string,
-  ) => { sap?: { systemType?: string } };
-  TEMPLATE_RENDERERS: Record<string, (o?: object) => string>;
+  ) => { sap?: { systemType?: string; destinationName: string } };
+  convertDefinitionToClineConnection: (definition: object) => { type: string };
+  handleSapConfiguration: (
+    config: object,
+    state: { headers: Record<string, string> },
+    context: object,
+    options: { scope: string; connection: string },
+  ) => Promise<string[]>;
+  TEMPLATE_RENDERERS: Record<string, () => string>;
 };
 
-const jwt = { SAP_URL: 'https://abap.example.invalid', SAP_JWT_TOKEN: 't' };
+const example = 'docs/templates/mcp-config/cloud-destination.yaml';
 
-describe('applySapConfigToHeaders — x-sap-system-type', () => {
-  it('emits the declared type (flag or SAP_SYSTEM_TYPE)', () => {
-    const h: Record<string, string> = {};
-    tool.applySapConfigToHeaders(h, { ...jwt, SAP_SYSTEM_TYPE: 'Cloud' }, {});
-    expect(h['x-sap-system-type']).toBe('cloud');
-    const f: Record<string, string> = {};
-    tool.applySapConfigToHeaders(f, jwt, { systemType: 'legacy' });
-    expect(f['x-sap-system-type']).toBe('legacy');
-  });
-
-  it('infers nothing from a JWT: no declaration, no header', () => {
-    const h: Record<string, string> = {};
-    tool.applySapConfigToHeaders(h, jwt, {});
-    expect(h['x-sap-system-type']).toBeUndefined();
-  });
-
-  it('refuses an unknown type', () => {
-    expect(() =>
-      tool.applySapConfigToHeaders(
-        {},
-        { ...jwt, SAP_SYSTEM_TYPE: 'bogus' },
-        {},
-      ),
-    ).toThrow(/Unsupported SAP system type "bogus"/);
-  });
-});
-
-describe('templates declare the system type', () => {
-  const systemTypeOf = (template: string) => {
-    const raw = yaml.load(tool.TEMPLATE_RENDERERS[template]()) as object;
-    return tool.buildConnectionConfigFromNewSchema(raw, template).sap
-      ?.systemType;
-  };
-
-  it('direct-jwt and cloud-internet dial ABAP Cloud', () => {
-    expect(systemTypeOf('direct-jwt')).toBe('cloud');
-    expect(systemTypeOf('cloud-internet')).toBe('cloud');
-  });
-
-  it('direct-basic states onprem; cloud-destination leaves it to the destination', () => {
-    expect(systemTypeOf('direct-basic')).toBe('onprem');
-    expect(systemTypeOf('cloud-destination')).toBeUndefined();
-  });
-});
-
-describe('applySapConfigToHeaders — header names the hub reads', () => {
-  const basic = {
-    SAP_URL: 'https://abap.example.invalid',
-    SAP_CLIENT: '100',
-    SAP_AUTH_TYPE: 'basic',
-    SAP_USERNAME: 'developer',
-    SAP_PASSWORD: 'secret',
-  };
-
-  it('basic auth writes x-sap-login (not x-sap-username) and passes header-validator', () => {
-    const { validateAuthHeaders } = jest.requireActual(
-      '@mcp-abap-adt/header-validator',
-    ) as typeof import('@mcp-abap-adt/header-validator');
-    const h: Record<string, string> = { 'x-sap-username': 'stale' };
-    tool.applySapConfigToHeaders(h, basic, {});
-    expect(h).toEqual({
-      'x-sap-url': 'https://abap.example.invalid',
-      'x-sap-client': '100',
-      'x-sap-auth-type': 'basic',
-      'x-sap-login': 'developer',
-      'x-sap-password': 'secret',
-    });
-    const v = validateAuthHeaders(h);
-    expect(v.errors).toEqual([]);
-    expect(v.config).toMatchObject({
-      authType: 'basic',
-      username: 'developer',
-    });
-  });
-
-  it('jwt clears the basic credentials, the legacy name included', () => {
-    const h: Record<string, string> = {
-      'x-sap-login': 'developer',
-      'x-sap-username': 'stale',
-      'x-sap-password': 'secret',
-    };
-    tool.applySapConfigToHeaders(h, jwt, {});
-    expect(h['x-sap-login']).toBeUndefined();
-    expect(h['x-sap-username']).toBeUndefined();
-    expect(h['x-sap-password']).toBeUndefined();
-    expect(h['x-sap-jwt-token']).toBe('t');
-  });
-});
-
-describe('templates point at an endpoint the hub serves', () => {
-  // srv/server.ts registers Stream-HTTP only; /mcp/stream/sse is disabled.
-  const SERVED = ['/mcp/agent/stream/http'];
-  const tools = tool as unknown as {
-    TEMPLATE_ENDPOINT_SUFFIX: Record<string, string>;
-    convertDefinitionToClineConnection: (definition: object) => {
-      url?: string;
-      type?: string;
-    };
-  };
-
-  it.each(Object.keys(tool.TEMPLATE_RENDERERS))('%s', (template) => {
-    expect(SERVED).toContain(tools.TEMPLATE_ENDPOINT_SUFFIX[template]);
-    const raw = yaml.load(tool.TEMPLATE_RENDERERS[template]()) as {
-      mcpConnection: { endpoint: string; definition: object };
-    };
-    expect(SERVED).toContain(
-      new URL(raw.mcpConnection.endpoint.replace(/<[^>]+>/, 'host')).pathname,
+test.each([
+  ['generated', () => tool.TEMPLATE_RENDERERS['cloud-destination']()],
+  ['checked-in', () => readFileSync(example, 'utf8')],
+] as const)(
+  'uses the agent endpoint and a named destination in the %s template',
+  (_name, render) => {
+    const raw = yaml.load(render()) as DestinationConfig;
+    const { endpoint, definition } = raw.mcpConnection;
+    expect(new URL(endpoint.replace(/<[^>]+>/, 'host')).pathname).toBe(
+      '/mcp/agent/stream/http',
     );
-    const cline = tools.convertDefinitionToClineConnection({
-      ...raw.mcpConnection.definition,
-      endpoint: raw.mcpConnection.endpoint,
-    });
-    expect(cline.type).toBe('streamableHttp');
+    expect(
+      tool.convertDefinitionToClineConnection({ ...definition, endpoint }).type,
+    ).toBe('streamableHttp');
+    expect(tool.buildConnectionConfigFromNewSchema(raw, 'sap-dev').sap).toEqual(
+      {
+        mode: 'destination',
+        destinationName: 'SAP_ABAP_DEST',
+      },
+    );
+  },
+);
+
+function apply(config: object, headers: Record<string, string>) {
+  return tool.handleSapConfiguration(
+    config,
+    { headers },
+    {},
+    {
+      scope: 'all',
+      connection: 'sap-dev',
+    },
+  );
+}
+
+it('sets destination overrides and clears legacy headers in existing settings', async () => {
+  const raw = yaml.load(
+    tool.TEMPLATE_RENDERERS['cloud-destination'](),
+  ) as DestinationConfig;
+  raw.abapConnection.systemType = ' Cloud ';
+  raw.abapConnection.client = '100';
+  raw.abapConnection.auth = {
+    type: 'basic',
+    username: 'developer',
+    password: 'secret',
+  };
+  const headers = {
+    Authorization: 'Bearer hub-token',
+    'X-SAP-URL': 'https://sap.example.invalid',
+    'x-sap-auth-type': 'jwt',
+    'x-sap-jwt-token': 'old',
+    'x-sap-username': 'old',
+  };
+  await apply(tool.buildConnectionConfigFromNewSchema(raw, 'sap-dev'), headers);
+  expect(headers).toEqual({
+    Authorization: 'Bearer hub-token',
+    'x-sap-destination': 'SAP_ABAP_DEST',
+    'x-sap-system-type': 'cloud',
+    'x-sap-client': '100',
+    'x-sap-login': 'developer',
+    'x-sap-password': 'secret',
   });
 });
 
-describe('switching to a destination drops the direct system type', () => {
-  it('removeSapDirectHeaders removes x-sap-system-type with the direct headers', () => {
-    const t = tool as unknown as {
-      removeSapDirectHeaders: (h: Record<string, string>, u: string[]) => void;
-    };
-    const h: Record<string, string> = {
-      'x-sap-url': 'https://abap.example.invalid',
-      'x-sap-system-type': 'cloud',
-      'x-sap-login': 'developer',
-      Authorization: 'Bearer x',
-    };
-    const updated: string[] = [];
-    t.removeSapDirectHeaders(h, updated);
-    expect(h).toEqual({ Authorization: 'Bearer x' });
-    expect(updated).toContain('x-sap-system-type');
-  });
+it('uses the destination system type when no request override is set', async () => {
+  const headers = { 'x-sap-system-type': 'cloud' };
+  await apply({ sap: { destinationName: 'SAP_DEV' } }, headers);
+  expect(headers).toEqual({ 'x-sap-destination': 'SAP_DEV' });
+});
+
+it('rejects an invalid SAP system type', async () => {
+  await expect(
+    apply({ sap: { destinationName: 'SAP_DEV', systemType: 'bogus' } }, {}),
+  ).rejects.toThrow(/Unsupported SAP system type "bogus"/);
+});
+
+it('requires a named destination for SAP configuration', async () => {
+  await expect(apply({ sap: { destinationName: '' } }, {})).rejects.toThrow(
+    /sap.destination.name/,
+  );
 });

@@ -242,7 +242,7 @@ for (const doc of docs) {
 
 **Goal:** Add new MCP tools for interacting with ABAP systems via ADT (ABAP Development Tools) API.
 
-The ABAP MCP tools live in the `@mcp-abap-adt/lib` package (separate repo). Cloud-llm-hub **does not implement ABAP tools**. It exposes them two ways: the raw `/mcp/stream/http` surface for external MCP clients, and — for the agent itself — the same handlers called **in-process** through an embedded `MCPClientWrapper`, with no HTTP hop.
+The agent executes ABAP handlers from `@mcp-abap-adt/lib` in-process through an embedded `MCPClientWrapper`. External clients can delegate SAP tasks with `execute_step` through the agent MCP.
 
 **Where ABAP tools are defined:**
 
@@ -377,7 +377,7 @@ SmartAgent will automatically discover tools from both MCP servers and use the a
 
 ```
 CAP Express (port 4004)
-├── /mcp/stream/http              → MCP proxy (ABAP)
+├── /mcp/agent/stream/http        → Agent MCP
 ├── /v1/chat/completions          → SmartAgent (OpenAI-compatible)
 ├── /v1/models                    → model list
 └── /v1/usage                     → token usage

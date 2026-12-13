@@ -5,22 +5,10 @@ How to wire Cloud LLM Hub as a **named sub-agent** in
 delegate SAP queries to it with one call instead of crafting curl/SSE-parsing logic
 each time.
 
-> **Scope.** This page is about the *Claude Code Agent feature* — a markdown file under
-> `~/.claude/agents/` that defines a specialized sub-agent. It is **not** about
-> registering Cloud LLM Hub as an MCP server (that is a different integration, see
-> [`MCP_CONNECTION.md`](MCP_CONNECTION.md)).
->
-> Cloud LLM Hub is an **LLM agent with built-in MCP for ABAP** — it already knows which
-> MCP tool to invoke for a given task. You describe what you need (read a program,
-> describe a table, search the namespace); the SmartAgent picks the tool. You don't
-> register MCP tools twice in your client; you delegate to the agent.
->
-> | | MCP server registration | Sub-agent (this page) |
-> |---|---|---|
-> | What the main session sees | Raw MCP tools (ReadProgram, GetTable, …) | One delegate it invokes with a natural-language prompt |
-> | Tool selection | The main session must pick the tool per call | The SmartAgent picks the tool from the task description |
-> | Goes through SmartAgent + RAG | No | Yes |
-> | Best for | Mechanical lookups by callers that know the tool names | Tasks described in business terms, where you don't want to think about tool selection |
+> Define a named Claude Code sub-agent in `~/.claude/agents/` to delegate
+> SAP tasks through the chat API. A client coordinating its own steps can
+> connect to [agent MCP](MCP_CONNECTION.md) and call `execute_step`. Both
+> integrations accept natural-language tasks and select ABAP tools internally.
 
 ## What you get
 
@@ -249,8 +237,8 @@ receives the assistant's text exactly as it streamed, including
 
 ## Coordinating a long session over agent MCP
 
-An external agent can coordinate through `/mcp/agent/stream/http`. Its 25 tools
-include thirteen RAG tools, destination/session tools, `execute_step`, and eight
+An external agent can coordinate through `/mcp/agent/stream/http`. Its tool catalogue
+includes RAG tools, destination and session tools, `execute_step`, and eight
 orchestration tools: `plan_create`, `plan_revise`, `plan_get`, `plan_update`,
 `delegate_task`, `get_task`, `list_tasks`, `stop_task`.
 

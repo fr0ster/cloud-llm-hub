@@ -68,7 +68,6 @@ const sessionCfg = (store: SessionConfig['store']): SessionConfig => ({
   store,
   storePath: path.join(dir, 'factory', 'sessions.db'),
   plainApi: false,
-  plainMcp: false,
 });
 
 const ragCfg: RagConfig = {

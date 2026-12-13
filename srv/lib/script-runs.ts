@@ -20,9 +20,7 @@ let closed = false;
 
 /**
  * The library's owner, refusing every start once the hub's shutdown began:
- * an instance built before it (a plain MCP request the shutdown does not
- * drain) still holds the owner, and its start must not launch a child after
- * the last kill.
+ * an in-flight call can still hold the owner after the last kill.
  */
 class HubScriptRunOwner extends ScriptRunOwner {
   override async start(

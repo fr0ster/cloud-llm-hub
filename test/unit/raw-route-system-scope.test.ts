@@ -1,23 +1,22 @@
+import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
+import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
+import { getRequestContext } from '@mcp-abap-adt/lib/request-context';
+import { getSystemInformation } from '@mcp-abap-adt/lib/utils';
+import { buildConnectionForDestination } from '../../srv/lib/background-connection';
+import { loggerAdapter } from '../../srv/lib/logger';
+import { safeStop } from '../../srv/lib/request-connection';
+import {
+  requestSystemContextResolver,
+  requestSystemContextRules,
+  resolveRequestSystem,
+  runWithRequestSystem,
+} from '../../srv/lib/request-system-context';
+import { connectionSystemType } from '../../srv/lib/system-identity-cache';
+
 // Bootstrap logging is tested with real CAP in logging-config.test.ts.
 jest.mock('../../srv/lib/logging-config', () => ({
   applyLoggingConfig: jest.fn(),
 }));
-
-/**
- * The raw MCP route (`/mcp/stream/http`) runs its tool calls inside the
- * request's system scope, like the agent channels.
- *
- * lib 16 refuses a create that finds no responsible person
- * (`system_context_missing`) before any request is sent. The raw route builds
- * an `EmbeddableMcpServer` per request and hands the HTTP request to the MCP
- * SDK transport; the scope must survive the SDK's dispatch into lib's handler.
- * So this drives the real server, the real transport and the real `CreateClass`
- * handler over HTTP, faking only the destination lookup and the ABAP
- * connection (which records what would go on the wire).
- */
-
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 
 jest.mock(
   '@sap/cds',
@@ -56,7 +55,7 @@ jest.mock('../../srv/connections/destinationResolver', () => ({
 type Sent = {
   method: string;
   url: string;
-  data?: unknown;
+  data?: Parameters<IAbapConnection['makeAdtRequest']>[0]['data'];
   responsible?: string;
 };
 const wire: Sent[] = [];
@@ -89,24 +88,16 @@ jest.mock('../../srv/connections/connectionFactory', () => {
       getBaseUrl: async () => 'http://sap.invalid',
       getSessionId: () => 'session',
       setSessionType: () => {},
-      makeAdtRequest: async (o: {
-        method: string;
-        url: string;
-        data?: unknown;
-      }) => {
+      makeAdtRequest: async (
+        o: Parameters<IAbapConnection['makeAdtRequest']>[0],
+      ) => {
         wire.push({
           method: o.method,
           url: o.url,
           data: o.data,
           responsible:
-            (
-              await jest
-                .requireActual('@mcp-abap-adt/lib/utils')
-                .getSystemInformation()
-            )?.userName ??
-            jest
-              .requireActual('@mcp-abap-adt/lib/request-context')
-              .getRequestContext()?.login,
+            (await getSystemInformation())?.userName ??
+            getRequestContext()?.login,
         });
         if (o.url.endsWith('/systeminformation')) {
           if (!systemUser) throw { response: { status: 404 } };
@@ -132,34 +123,6 @@ jest.mock('../../srv/connections/connectionFactory', () => {
   };
 });
 
-import type { Request } from 'express';
-import { createMCPServerForRequest } from '../../srv/mcp-manager';
-
-let server: Server;
-let base: string;
-
-beforeAll(async () => {
-  server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-    const result = await createMCPServerForRequest(req as unknown as Request, {
-      establish: false,
-    });
-    try {
-      await result.handle(req, res, body);
-    } finally {
-      await result.cleanup();
-    }
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
-
-afterAll(async () => {
-  await new Promise<void>((r) => server.close(() => r()));
-});
-
 beforeEach(() => {
   wire.length = 0;
   systemUser = undefined;
@@ -170,26 +133,32 @@ async function callTool(
   name: string,
   args: Record<string, string>,
 ) {
-  const res = await fetch(base, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      'x-sap-destination': 'DEST',
-      'x-sap-password': 'secret',
-      ...headers,
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: {
-        name,
-        arguments: args,
-      },
-    }),
+  const requestHeaders = { 'x-sap-password': 'secret', ...headers };
+  const { connection } = await buildConnectionForDestination(
+    { headers: requestHeaders },
+    headers['x-sap-destination'] ?? 'DEST',
+  );
+  const exporter = new HandlerExporter({
+    includeHighLevel: true,
+    systemType: connectionSystemType(connection),
+    systemContextResolver: requestSystemContextResolver,
+    systemContextRules: requestSystemContextRules,
   });
-  return { status: res.status, text: await res.text() };
+  const entries = exporter.getHandlerEntries();
+  try {
+    const entry = entries.find(
+      ({ toolDefinition }) => toolDefinition.name === name,
+    );
+    if (!entry) throw new Error(`Missing handler for ${name}`);
+    const result = await runWithRequestSystem(
+      resolveRequestSystem(requestHeaders),
+      () => entry.call({ connection, logger: loggerAdapter }, args),
+    );
+    return { isError: result.isError, text: JSON.stringify(result) };
+  } finally {
+    await exporter.endSession(entries);
+    await safeStop(connection);
+  }
 }
 
 function createClass(headers: Record<string, string>) {
@@ -199,44 +168,26 @@ function createClass(headers: Record<string, string>) {
   });
 }
 
-it('binds an abapGit credential to the approved remote for one request', async () => {
-  const url = 'https://git.invalid/team/repo.git';
-  const endpoint = '/sap/bc/adt/abapgit/externalrepoinfo';
-  const credentials = {
-    'x-sap-login': 'developer',
-    'x-abapgit-remote': url,
+it('scopes abapGit credentials to the request and its remote', async () => {
+  const remote = 'https://git.invalid/team/repo.git';
+  const secured = resolveRequestSystem({
+    'x-abapgit-remote': remote,
     'x-abapgit-user': 'git-user',
     'x-abapgit-token': 'git-token',
-  };
-  const admitted = await callTool(credentials, 'CheckAbapGitExternalRepo', {
-    url,
   });
-  expect(admitted.status).toBe(200);
-  expect(
-    wire.find(({ url: requestUrl }) => requestUrl === endpoint)?.data,
-  ).toEqual(expect.stringContaining('git-token'));
-  expect(admitted.text).not.toContain('git-token');
-
-  wire.length = 0;
-  const anonymous = await callTool(
-    { 'x-sap-login': 'developer' },
-    'CheckAbapGitExternalRepo',
-    { url },
-  );
-  expect(anonymous.status).toBe(200);
-  const anonymousRequest = wire.find(
-    ({ url: requestUrl }) => requestUrl === endpoint,
-  );
-  expect(anonymousRequest?.data).toEqual(expect.stringContaining(url));
-  expect(anonymousRequest?.data).not.toEqual(
-    expect.stringContaining('git-token'),
-  );
+  const readContext = () => Promise.resolve(getRequestContext()?.abapGitRemote);
+  const [bound, anonymous] = await Promise.all([
+    runWithRequestSystem(secured, readContext),
+    runWithRequestSystem(resolveRequestSystem({}), readContext),
+  ]);
+  expect(bound).toEqual({ url: remote, user: 'git-user', token: 'git-token' });
+  expect(anonymous).toBeUndefined();
 });
 
-describe('raw /mcp/stream/http create — the request system scope', () => {
+describe('agent handlers in the request system scope', () => {
   it('the uppercased x-sap-login reaches lib as the responsible person', async () => {
     const r = await createClass({ 'x-sap-login': 'developer' });
-    expect(r.status).toBe(200);
+    expect(r.isError).not.toBe(true);
     expect(r.text).not.toContain('system_context_missing');
     const post = wire.find((s) => s.method === 'POST');
     expect(post).toBeDefined();
@@ -293,22 +244,10 @@ describe('raw /mcp/stream/http create — the request system scope', () => {
     );
   });
 
-  it('an unknown x-sap-system-type is refused with a 400', async () => {
-    let caught: unknown;
-    try {
-      await createMCPServerForRequest({
-        headers: {
-          'x-sap-destination': 'DEST',
-          'x-sap-login': 'developer',
-          'x-sap-password': 'secret',
-          'x-sap-system-type': 'bogus',
-        },
-      } as unknown as Request);
-    } catch (e) {
-      caught = e;
-    }
-    expect((caught as { statusCode?: number }).statusCode).toBe(400);
-    expect((caught as Error).message).toMatch(/x-sap-system-type/);
+  it('an invalid x-sap-system-type is refused with a 400', async () => {
+    await expect(
+      createClass({ 'x-sap-login': 'developer', 'x-sap-system-type': 'bogus' }),
+    ).rejects.toMatchObject({ statusCode: 400, code: 'INVALID_SYSTEM_TYPE' });
     expect(wire).toHaveLength(0);
   });
 });

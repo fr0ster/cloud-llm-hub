@@ -27,7 +27,6 @@ test('requests before migration get 503', async () => {
       '/v1/session/models',
       '/v1/token',
       '/MCP/agent/stream/http',
-      '/mcp/stream/http',
       '/health/',
       '/HEALTH',
       '/not-a-route',

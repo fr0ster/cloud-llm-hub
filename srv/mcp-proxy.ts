@@ -463,7 +463,7 @@ export default async function registerMcpProxyHandlers(
     return {
       status: 'DEPRECATED',
       mode,
-      message: 'Use /mcp/stream/sse or /mcp/stream/http endpoints instead.',
+      message: 'Use POST /mcp/agent/stream/http.',
       receivedAt: new Date().toISOString(),
     };
   });

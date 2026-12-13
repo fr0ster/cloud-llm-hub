@@ -12,7 +12,7 @@
 3. [Project Structure](#3-project-structure)
 4. [Module Map & Responsibilities](#4-module-map--responsibilities)
 5. [Module Dependency Graph](#5-module-dependency-graph)
-6. [Request Lifecycle — MCP Proxy Flow](#6-request-lifecycle--mcp-proxy-flow)
+6. [Request Lifecycle — Agent MCP Flow](#6-request-lifecycle--agent-mcp-flow)
 7. [Request Lifecycle — Agent / LLM Flow](#7-request-lifecycle--agent--llm-flow)
 8. [Authentication & Authorization Flow](#8-authentication--authorization-flow)
 9. [Connection Strategy](#9-connection-strategy)
@@ -44,7 +44,6 @@ graph LR
     subgraph "Cloud LLM Hub (CAP)"
         AR[Approuter]
         SRV[CAP Server]
-        MCP_PROXY[Raw MCP Tools<br/>Stream-HTTP]
         AGENT_MCP[Agent MCP<br/>execute_step]
         V1[OpenAI + Anthropic<br/>v1/chat/completions, v1/messages]
         AGENT_OD[Agent Service OData<br/>Health only]
@@ -68,13 +67,11 @@ graph LR
     APP -->|REST / OData| AR
 
     AR --> SRV
-    SRV --> MCP_PROXY
     SRV --> AGENT_MCP
     SRV --> V1
     SRV --> AGENT_OD
     SRV --> AUTH
 
-    MCP_PROXY -->|ADT Requests| ABAP
     AGENT_MCP -->|LLM Chat| LLM
     V1 -->|LLM Chat| LLM
     AGENT_OD -->|LLM probe| LLM
@@ -84,11 +81,10 @@ graph LR
     V1 -.->|embedded tool handlers<br/>in-process, no HTTP| ABAP
 ```
 
-**Two runtime paths:**
+**Agent entry points**
 
 | Path | Entry Point | Purpose |
 |------|-------------|---------|
-| **Raw MCP tools** | `POST /mcp/stream/http` | Orchestrates MCP protocol requests: auth, destination resolution, connection creation, then delegates to embedded `mcp-abap-adt` server; used by AI assistants directly. No agent involved. |
 | **Agent / LLM surfaces** | `POST /mcp/agent/stream/http` (`execute_step`, `srv/agent-mcp.ts`), `POST /v1/chat/completions` (`srv/openai-handler.ts`), `POST /v1/messages` (`srv/anthropic-handler.ts`) | All three call `getSmartAgent` (`srv/agent-manager.ts`); the chat channels run its selected chat coordinator (adaptive by default, fixed DAG optionally, or the opt-in long-session dialogue planner), `execute_step` runs the executor directly with the same reviewer (see §7). The OData `AgentService` (`/odata/v4/agent/*`) keeps `Health` (and the `GetHistory`/`ClearHistory` stubs); it starts no pipeline. |
 
 ---
@@ -101,31 +97,28 @@ graph LR
 
 ```mermaid
 flowchart LR
-    A(Request) --> B(cloud-llm-hub<br/>Auth + Destination<br/>+ Connection) -- injects<br/>connection --> C(mcp-abap-adt<br/>MCP Server<br/>+ ABAP Tools) --> D(SAP ABAP)
+    A(Request) --> B(cloud-llm-hub<br/>Auth + Destination<br/>+ Connection) -- injects<br/>connection --> C(mcp-abap-adt<br/>HandlerExporter<br/>ABAP Tools) --> D(SAP ABAP)
 
     style B fill:#16a34a,color:#fff,font-size:16px
     style C fill:#2563eb,color:#fff,font-size:16px
     style D fill:#9333ea,color:#fff,font-size:16px
 ```
 
-**Key point:** `mcp-abap-adt` is the **base implementation** of the ABAP tools. Cloud LLM Hub **delegates all ABAP tool execution** to it, over two paths that both come from `@mcp-abap-adt/lib`:
-
-1. Cloud LLM Hub handles everything **before** the tools: auth, destination resolution, connection creation — then **injects** the connection.
-2. **Raw MCP path** (`/mcp/stream/http`, `mcp-manager.ts`): Cloud LLM Hub creates an `EmbeddableMcpServer` and injects the connection; from that point `mcp-abap-adt` does **all** the MCP protocol handling and ABAP tool execution.
-3. **Agent path** (`POST /v1/chat/completions`, `POST /v1/messages`, `/mcp/agent/stream/http`, `agent-manager.ts`): the SmartAgent executes the `HandlerExporter` tool corpus **in-process** against the injected connection (no MCP wire protocol) — see §7 and §16. (Other `/v1/*` routes — `/v1/models`, `/v1/usage`, `/v1/destinations/*`, `/v1/token` — are non-chat management routes; some touch `getSmartAgent()`/`refreshDestinations()` for metadata or warm-up, but none execute an agent request against SAP.)
-4. On both paths Cloud LLM Hub never hand-codes ABAP tool logic — it provides the connection and lets `@mcp-abap-adt/lib` run the tools.
+Cloud LLM Hub handles authentication, destination resolution and the SAP
+connection. Its agent executes the ABAP tool handlers from
+`@mcp-abap-adt/lib` through the in-process adapter in `agent-manager.ts`.
+The SDK server in `agent-mcp.ts` exposes the agent tools over MCP.
 
 ### What cloud-llm-hub uses from `@mcp-abap-adt/*`
 
 | Package | Role | Where used |
 |---------|------|------------|
-| **`lib`** (`^13.1.0`) | ABAP tool surface: `EmbeddableMcpServer` (the MCP server exposing all ABAP tools on the raw `/mcp/stream/http` path) **and** `HandlerExporter` (the destination-free tool corpus the SmartAgent executes in-process). | `mcp-manager.ts` (`EmbeddableMcpServer`), `agent-manager.ts` (`HandlerExporter`) |
+| **`lib`** | `HandlerExporter` for in-process ABAP tools and contracts for read envelopes, scripts and resources. | `agent-manager.ts`, `lib/agent-read-server.ts`, `lib/state-tools.ts` |
 | **`connection`** | `AbapConnection` interface + base classes that cloud-llm-hub implements | `connections/*` |
 | **`llm-agent`** (`^30.6.0`) | Public interface/contract surface the code programs against — `IRag`, `IMcpClient`, `ISubAgent`, `IFinalizer`, `McpToolResult`, `ToolCallRecord`, etc. (re-exports `interfaces` + `types`) | Throughout `srv/` (type imports) |
 | **`llm-agent-libs`** (`^30.6.0`) | `SmartAgent`, `SmartAgentBuilder`, `DagPlanInterpreter`, `SmartAgentSubAgent`, `AdaptiveCoordinatorHandler`, `LlmAdaptiveController` — the SmartAgent + RAG + coordinator **implementation** | `agent-manager.ts` |
 | **`llm-agent-mcp`** (`^30.6.0`) | `McpClientAdapter` — wraps the embedded MCP client as an `IMcpClient` | `agent-manager.ts` |
 | **`adt-clients`** (via `lib`, not declared here) | ADT HTTP clients underlying the ABAP tools | `mcp-abap-adt` (transitive) |
-| **`header-validator`** | Validates SAP auth headers for direct connections | `mcp-manager.ts` |
 | **`interfaces-*`** (`adt-connection`, `auth`, `network`, `utils`) | Shared contracts: `IAbapConnection`, `ILogger`, `HEADER_*` constants — the split successors of the deprecated `interfaces` facade | Throughout `srv/` |
 | **`logger`** | Base logging implementation | `lib/logger.ts` |
 
@@ -135,7 +128,7 @@ flowchart LR
 - **Adding/modifying transport, auth, routing, BTP integration** → change this project (`srv/`)
 - **Adding new connection type** (e.g., new auth method) → implement `AbapConnection` interface in `srv/connections/`, register in `connectionFactory.ts`
 - **Changing the LLM provider** → set `LLM_AGENT_PROVIDER` (`sap-ai-sdk` default / `openai` / `anthropic` / `deepseek`) plus `LLM_AGENT_API_KEY` / `LLM_AGENT_BASE_URL` (read in `agent-config.ts`); the provider client is built by the hub's own `makeHubLlm` (`srv/lib/llm-factory.ts`) — llm-agent 27 no longer ships `makeLlm`. SAP AI Core credentials: the `aicore`/`ai-core` binding in `VCAP_SERVICES`, else `AICORE_SERVICE_KEY` (or `AICORE_*`), turned into a credential by `serviceKeyCredential` (`@mcp-abap-adt/sap-aicore-auth`); `openai`/`anthropic`/`deepseek` use `staticApiKey(LLM_AGENT_API_KEY)`. One memoized credential per account = one 429 quota bucket.
-- **Updating `mcp-abap-adt` version** → update in `package.json`, then verify both `@mcp-abap-adt/lib` consumers still match: the `EmbeddableMcpServer` API on the raw MCP path (`mcp-manager.ts`) **and** the `HandlerExporter` tool corpus on the agent path (`agent-manager.ts` — tool listing/exec and its config-dependent tool set), run integration tests
+- **Updating `mcp-abap-adt`** requires verifying tool discovery and execution through `HandlerExporter` and the read dispatcher.
 
 ---
 
@@ -152,7 +145,7 @@ graph TD
     ROOT --> TEST_DIR["test/ — Integration & smoke tests"]
     ROOT --> TOOLS_DIR["tools/ — Utility scripts"]
 
-    SRV_DIR --> SRV_CORE["Core modules<br/>server.ts, mcp-proxy.ts,<br/>mcp-manager.ts"]
+    SRV_DIR --> SRV_CORE["Core modules<br/>server.ts, mcp-proxy.ts,<br/>agent-mcp.ts"]
     SRV_DIR --> SRV_AGENT["Agent modules<br/>agent-mcp.ts,<br/>openai-handler.ts,<br/>anthropic-handler.ts,<br/>agent-service.ts,<br/>agent-manager.ts,<br/>agent-config.ts"]
     SRV_DIR --> SRV_AUTH["Auth module<br/>auth.ts, auth.cds"]
     SRV_DIR --> SRV_CONN["connections/<br/>Connection strategies"]
@@ -173,7 +166,6 @@ cloud-llm-hub/
 │   ├── server.ts                 # CAP bootstrap, Express middleware, Stream-HTTP + /v1/* + agent-MCP routes
 │   ├── mcp-proxy.ts              # CAP service handlers (Health, ProbeDestination, ListDestinations, DiagnoseDestinations, ProbeActiveDestination, InvokeTool)
 │   ├── mcp-proxy.cds             # CDS model for McpProxyService
-│   ├── mcp-manager.ts            # Per-request MCP server creation factory (raw ABAP tools)
 │   ├── agent-mcp.ts              # `/mcp/agent/stream/http` coordinator surface: orchestration, workers, RAG and sessions
 │   ├── openai-handler.ts         # `/v1/chat/completions`, `/v1/models`, `/v1/usage`, `/v1/destinations/*` handlers
 │   ├── anthropic-handler.ts      # `/v1/messages` (Anthropic Messages API) handler
@@ -190,7 +182,7 @@ cloud-llm-hub/
 │   ├── skills/                   # Executor skill corpus (creating-*/reading-*/activating-* ABAP RAP skills)
 │   ├── connections/              # Connection strategy implementations
 │   │   ├── index.ts              # Barrel exports
-│   │   ├── connectionFactory.ts  # Factory: picks CloudSdk vs Direct connection
+│   │   ├── connectionFactory.ts  # Factory: builds SAP destination connections
 │   │   ├── CloudSdkAbapConnection.ts  # BTP Destination-based connection
 │   │   ├── destinationResolver.ts     # SAP Cloud SDK destination resolution
 │   │   └── connectivityProxy.ts       # Connectivity headers: shouldUseConnectivity / extractConnectivityContext
@@ -269,12 +261,6 @@ graph TD
         CheckAuth handler
         CheckRoles handler
         XSUAA integration"]
-        D["mcp-manager.ts
-        ━━━━━━━━━
-        extractSapContext
-        createMCPServer
-        ForRequest
-        Per-request lifecycle"]
         F["agent-manager.ts
         ━━━━━━━━━
         getSmartAgent
@@ -305,7 +291,6 @@ graph TD
     end
 
     A -.->|"cds auto-wire, no TS import"| E
-    A --> D
     A --> AM
     A --> OH
     A --> AH
@@ -321,8 +306,6 @@ graph TD
     C --> F
     B --> H
 
-    D --> G
-    D --> H
     F --> I
     F --> H
     G --> H
@@ -333,7 +316,6 @@ graph TD
     style AH fill:#dc2626,color:#fff
     style B fill:#dc2626,color:#fff
     style C fill:#dc2626,color:#fff
-    style D fill:#ea580c,color:#fff
     style E fill:#16a34a,color:#fff
     style F fill:#ea580c,color:#fff
     style G fill:#2563eb,color:#fff
@@ -345,10 +327,9 @@ graph TD
 
 | Module | File | Responsibility |
 |--------|------|---------------|
-| **CAP Bootstrap** | `server.ts` | Registers Express middleware on `cds.on('bootstrap')`. Mounts `/mcp/stream/http`, `/mcp/agent/stream/http`, and all `/v1/*` routes. Handles Content-Type normalization for Cline. Guards `/mcp/*` and `/v1/*` with a manual Express middleware chain — `context` (CAP `cds.context`) → `wrappedAuth` (`createBasicToBearerMiddleware` over CAP's built-in auth) → `requireMcpRole` (from `lib/require-mcp-role.ts`: 401 if `user.is('anonymous')`, 403 unless `user.is()` matches a tool role (`MCP_Reader` or `MCP_Developer`)) → `authJsonErrorHandler`. It does **not** call the `AuthService` OData handlers. |
+| **CAP Bootstrap** | `server.ts` | Registers Express middleware on `cds.on('bootstrap')`. Mounts `/mcp/agent/stream/http` and the `/v1/*` routes. Guards `/mcp/*` and `/v1/*` with a manual Express middleware chain — `context` (CAP `cds.context`) → `wrappedAuth` (`createBasicToBearerMiddleware` over CAP's built-in auth) → `requireMcpRole` (from `lib/require-mcp-role.ts`: 401 if `user.is('anonymous')`, 403 unless `user.is()` matches a tool role (`MCP_Reader` or `MCP_Developer`)) → `authJsonErrorHandler`. It does **not** call the `AuthService` OData handlers. |
 | **MCP Proxy Service** | `mcp-proxy.ts` + `.cds` | CAP service annotated `@path: 'mcp-proxy'` (mounted at `/odata/v4/mcp-proxy/`). Exposes `Health()`, `ProbeDestination(destination)`, `ListDestinations()`, `DiagnoseDestinations()`, `ProbeActiveDestination()`, `InvokeTool()` (deprecated). Uses SAP Cloud SDK `executeHttpRequest` for destination probing. |
-| **MCP Manager** | `mcp-manager.ts` | Core factory for the raw-tools path. `extractSapContext()` reads SAP config from HTTP headers (destination or direct). `createMCPServerForRequest()` creates fresh Connection → EmbeddableMcpServer → StreamableHTTPServerTransport per request. |
-| **Agent MCP** | `agent-mcp.ts` | `POST /mcp/agent/stream/http` planner/controller surface — exposes `list_destinations` and `execute_step` (delegate ONE step to the SmartAgent executor via `getSmartAgent`). Connection built lazily per call from `x-sap-*` headers; counts against the gatekeeper's door when `LLM_GATEKEEPER_MAX_LIVE_SESSIONS` is set, and is otherwise capped at two by `Semaphore`. This is a **primary** agent entry point. |
+| **Agent MCP** | `agent-mcp.ts` | Builds the stateless SDK transport and registers destination, session, execution, orchestration, and RAG tools. |
 | **OpenAI Handler** | `openai-handler.ts` | `POST /v1/chat/completions` (streaming + JSON), `GET /v1/models` (destination metadata), `GET /v1/usage`, `/v1/destinations/*`. Reads `X-SAP-Destination` header for per-request destination switching. **Primary** agent entry point. |
 | **Anthropic Handler** | `anthropic-handler.ts` | `POST /v1/messages` — Anthropic Messages API, translated to the SmartAgent pipeline via `getSmartAgent`; enables Claude CLI via `ANTHROPIC_BASE_URL`. **Primary** agent entry point. |
 | **Agent Service** | `agent-service.ts` + `.cds` | CAP service annotated `@path: 'agent'` (mounted at `/odata/v4/agent/`). Exposes `GetHistory()`, `ClearHistory()`, `Health()`. `Health` delegates to `agent-manager.ts` via `getSmartAgent` to probe the LLM; `GetHistory` returns `[]` and `ClearHistory` is a static-success stub. Starts no pipeline (see §1). |
@@ -356,7 +337,7 @@ graph TD
 | **Write journal and checks** | `lib/{recording-mcp-client,tool-journal,checker-verdict}.ts` | `[actions]` shows SAP, RAG and user MCP writes with their outcomes and call ids. The coordinator delegates cited checks explicitly. |
 | **Agent Config** | `agent-config.ts` | Singleton that assembles runtime config from `LLM_AGENT_*` env vars: provider/auth (`LLM_AGENT_PROVIDER`, `LLM_AGENT_API_KEY`, `LLM_AGENT_BASE_URL`, `LLM_AGENT_RESOURCE_GROUP`), model params (`LLM_AGENT_MODEL`, `LLM_AGENT_TEMPERATURE`, `LLM_AGENT_MAX_TOKENS`), agent behaviour (`LLM_AGENT_MODE`, `LLM_AGENT_MAX_ITERATIONS`, `LLM_AGENT_RAG_TYPE`, `LLM_AGENT_RAG_QUERY_K`, `LLM_AGENT_HISTORY_RECENCY_WINDOW`), and MCP wiring (`LLM_AGENT_MCP_DESTINATION`, `LLM_AGENT_MCP_ENDPOINT`). Also reads the AI Core service binding from `VCAP_SERVICES`. See §12 for per-var semantics. |
 | **Auth Service** | `auth.ts` + `.cds` | Standalone CAP OData service annotated `@path: 'auth'` (mounted at `/odata/v4/auth/`). `CheckAuth()` returns the caller's identity, `CheckRoles(required)` reports which roles they hold — a **diagnostic/introspection endpoint** clients can call directly. It is **not** in the `/mcp/*` or `/v1/*` request path — those are gated by `server.ts`'s `requireMcpRole` middleware (`user.is()`), not by this service. |
-| **Connection Factory** | `connections/connectionFactory.ts` | Decision: `destinationName` → `CloudSdkAbapConnection`; no destination → the direct connector for the DECLARED system type (`lib/system-type.ts`, default `onprem`): `cloud` → `AdtCloudConnector` + `CloudHttpTransport`, otherwise `AdtOnPremConnector` + `OnPremHttpTransport`. The credential follows the auth type, from `@mcp-abap-adt/auth-providers`: Basic → `BasicAuthProvider`, JWT → `TokenAuthProvider.fixed`; any other auth type throws. |
+| **Connection Factory** | `connections/connectionFactory.ts` | Builds `CloudSdkAbapConnection` for a named SAP destination. `lib/system-type.ts` resolves the declared SAP system type for tool dispatch and system identity. |
 | **System Type** | `lib/system-type.ts` | The one rule for the system kind, used by every channel: `x-sap-system-type` header → destination property `SAP_SYSTEM_TYPE` → `onprem`. Unknown values are refused (`INVALID_SYSTEM_TYPE`, 400). Never inferred from `ProxyType`, auth or URL. |
 | **CloudSdk Connection** | `connections/CloudSdkAbapConnection.ts` | `AbapConnection` implementation using `executeHttpRequest` from SAP Cloud SDK. Auto destination resolution, auth, proxy, CSRF token management. |
 | **Destination Resolver** | `connections/destinationResolver.ts` | Resolves BTP Destination to `SapConfig` via `getDestination()`. Handles `BasicAuthentication`, `OAuth2ClientCredentials`, `OAuth2SAMLBearerAssertion`. |
@@ -386,8 +367,6 @@ graph TB
     end
 
     subgraph "Core Logic"
-        mcp_manager["mcp-manager.ts
-        (raw /mcp/stream/http only)"]
         agent_manager["agent-manager.ts
         getSmartAgent
         buildAgentForDestination
@@ -432,13 +411,10 @@ graph TB
 
     subgraph "External Packages"
         mcp_adt_core["@mcp-abap-adt/lib
-        EmbeddableMcpServer, HandlerExporter"]
+        HandlerExporter, BaseMcpServer"]
         mcp_adt_conn["@mcp-abap-adt/connection"]
-        mcp_adt_hv["@mcp-abap-adt/header-validator"]
         mcp_adt_iface_adt["@mcp-abap-adt/interfaces-adt-connection
         IAbapConnection, IAdtWireResponse"]
-        mcp_adt_auth_providers["@mcp-abap-adt/auth-providers
-        BasicAuthProvider, TokenAuthProvider"]
         mcp_adt_iface_net["@mcp-abap-adt/interfaces-network
         HEADER_* constants"]
         mcp_adt_iface_utils["@mcp-abap-adt/interfaces-utils
@@ -464,13 +440,11 @@ graph TB
 
     %% server.ts dependencies
     server_ts --> env_setup
-    server_ts --> mcp_manager
     server_ts --> agent_mcp_ts
     server_ts --> openai_handler_ts
     server_ts --> anthropic_handler_ts
     server_ts --> agent_manager
     server_ts --> agent_config
-    server_ts --> error_utils
     server_ts --> sap_cds
 
     %% mcp-proxy.ts dependencies (log-mask is a static import; errorUtils is a lazy
@@ -480,53 +454,15 @@ graph TB
     mcp_proxy_ts --> log_mask
     mcp_proxy_ts --> error_utils
 
-    %% mcp-manager.ts dependencies (raw /mcp/stream/http path — NOT the agent's tool path)
-    mcp_manager --> env_setup
-    mcp_manager --> conn_factory
-    mcp_manager --> conn_index
-    mcp_manager --> dest_resolver
-    mcp_manager --> error_utils
-    mcp_manager --> exposition_ts
-    mcp_manager --> log_mask
-    mcp_manager --> logger_mod
-    mcp_manager --> mcp_adt_core
-    mcp_manager --> mcp_adt_conn
-    mcp_manager --> mcp_adt_hv
-    mcp_manager --> mcp_adt_iface_net
-    mcp_manager --> mcp_sdk
-    mcp_manager --> sap_cds
-
-    %% primary agent handlers: request-connection + getSmartAgent, converging on agent-manager.ts
-    agent_mcp_ts --> request_conn
+    agent_mcp_ts --> mcp_sdk
     agent_mcp_ts --> agent_manager
-    agent_mcp_ts --> conn_factory
-    agent_mcp_ts --> dest_resolver
-    agent_mcp_ts --> exposition_ts
-    agent_mcp_ts --> principal_ts
     agent_mcp_ts --> request_system_ts
-    agent_mcp_ts --> semaphore_ts
-    openai_handler_ts --> request_conn
-    openai_handler_ts --> agent_manager
-    openai_handler_ts --> exposition_ts
-    openai_handler_ts --> request_system_ts
-    anthropic_handler_ts --> request_conn
-    anthropic_handler_ts --> agent_manager
-    anthropic_handler_ts --> request_system_ts
-
-    %% agent-service.ts dependencies (Health probe only, same agent-manager)
-    agent_service_ts --> agent_config
-    agent_service_ts --> agent_manager
-
-    %% request-connection.ts dependencies
-    request_conn --> mcp_adt_conn
-    request_conn --> mcp_adt_iface_adt
+    agent_mcp_ts --> request_conn
     request_conn --> conn_factory
     request_conn --> dest_resolver
-    request_conn --> log_mask
-    request_conn --> principal_ts
 
     %% agent-manager.ts dependencies — tools come from the EMBEDDED in-process
-    %% adapter (HandlerExporter + McpClientAdapter), never from mcp-manager.ts
+    %% adapter (HandlerExporter + McpClientAdapter)
     agent_manager --> agent_config
     agent_manager --> mcp_adt_llm_agent
     agent_manager --> mcp_adt_llm_agent_mcp
@@ -561,7 +497,6 @@ graph TB
     conn_factory --> cloud_sdk_conn
     conn_factory --> mcp_adt_conn
     conn_factory --> mcp_adt_iface_adt
-    conn_factory --> mcp_adt_auth_providers
     conn_factory --> logger_mod
 
     %% CloudSdkAbapConnection.ts dependencies
@@ -592,7 +527,6 @@ graph TB
     style agent_mcp_ts fill:#dc2626,color:#fff
     style openai_handler_ts fill:#dc2626,color:#fff
     style anthropic_handler_ts fill:#dc2626,color:#fff
-    style mcp_manager fill:#ea580c,color:#fff
     style agent_manager fill:#ea580c,color:#fff
     style conn_factory fill:#2563eb,color:#fff
     style cloud_sdk_conn fill:#2563eb,color:#fff
@@ -602,90 +536,30 @@ graph TB
 
 ---
 
-## 6. Request Lifecycle — MCP Proxy Flow
-
-This is the primary flow when an AI assistant (Cline, Claude Desktop) sends an MCP request.
-
-#### Step 1 — Authentication
+## 6. Request Lifecycle — Agent MCP Flow
 
 ```mermaid
 sequenceDiagram
-    participant Client as AI Assistant
-    participant AR as Approuter
-    participant MW as server.ts middleware<br/>(wrappedAuth + requireMcpRole)
-
-    Client->>AR: POST /mcp/stream/http
-    AR->>MW: Forward with JWT
-    MW->>MW: wrappedAuth (basic→bearer, populates cds.context.user)
-    MW->>MW: requireMcpRole — 401 if anonymous,<br/>403 unless user.is(tool role)
-    MW->>MW: handleStreamHTTP(req, res)
-```
-
-#### Step 2 — Create Connection + MCP Server
-
-```mermaid
-sequenceDiagram
-    participant Handler as server.ts
-    participant Mgr as mcp-manager.ts
-    participant Dest as destinationResolver
-    participant Conn as connectionFactory
-
-    Handler->>Mgr: createMCPServerForRequest(req)
-    Mgr->>Mgr: extractSapContext(req)
-
-    alt BTP Destination
-        Mgr->>Dest: resolveDestinationSapConfig(name)
-        Dest-->>Mgr: sapConfig + authType
-        Mgr->>Conn: createConnection(sapConfig, dest)
-    else Direct connection
-        Mgr->>Mgr: validateAuthHeaders
-        Mgr->>Conn: createConnection(sapConfig)
+    participant Client as MCP client
+    participant Hub as server.ts
+    participant Agent as agent-mcp.ts
+    participant SAP as SAP destination
+    Client->>Hub: POST /mcp/agent/stream/http
+    Hub->>Hub: Authenticate and require an MCP tool role
+    Hub->>Agent: Dispatch JSON-RPC through the SDK transport
+    opt execute_step
+        Agent->>Agent: Resolve the destination and request or hub session
+        Agent->>SAP: Acquire the authenticated SAP connection
+        Agent->>SAP: Execute ABAP tools through HandlerExporter
     end
-
-    Mgr->>Mgr: new EmbeddableMcpServer(connection)
-    Mgr->>Mgr: new StreamableHTTPTransport
-    Mgr-->>Handler: server + transport + cleanup
+    Agent-->>Client: JSON-RPC result
 ```
 
-#### Step 3 — Execute MCP Request
-
-```mermaid
-sequenceDiagram
-    participant Handler as server.ts
-    participant Transport as HTTPTransport
-    participant MCP as EmbeddableMcpServer
-    participant ABAP as SAP ABAP
-
-    Handler->>Transport: handleRequest(req, res, body)
-    Transport->>MCP: JSON-RPC request
-    MCP->>ABAP: ADT HTTP call
-    ABAP-->>MCP: ADT response
-    MCP-->>Transport: MCP response
-    Transport-->>Handler: HTTP response
-    Handler->>Handler: cleanup()
-```
-
-### Per-Request Architecture (Key Design)
-
-Each HTTP request creates **three fresh objects** — no shared state between requests:
-
-```mermaid
-graph LR
-    REQ[HTTP Request] --> CONN[New AbapConnection]
-    REQ --> SRV[New EmbeddableMcpServer]
-    REQ --> TRANS[New StreamableHTTPTransport]
-
-    CONN --> SRV
-    SRV --> TRANS
-
-    TRANS --> RES[HTTP Response]
-
-    style REQ fill:#dc2626,color:#fff
-    style CONN fill:#2563eb,color:#fff
-    style SRV fill:#2563eb,color:#fff
-    style TRANS fill:#2563eb,color:#fff
-    style RES fill:#16a34a,color:#fff
-```
+The MCP server and transport are per HTTP request. `execute_step` uses
+`lib/background-connection.ts` for a standalone step and
+`lib/session-connection.ts` for a step bound to an existing hub session.
+The shared `lib/request-system-context.ts` scopes the responsible person,
+master system, and other request context around execution.
 
 ---
 
@@ -694,7 +568,7 @@ graph LR
 Each step tool search asks `ToolQueryAnalyzer` to translate and classify its query and identify ordered SAP system action subtasks with independent read/write flags. The analyzer uses one classifier-model call and the full user and assistant messages supplied as context. A missing or malformed subtask list falls back to one subtask with the translated text and step write flag. Matching queries can share valid or pending analysis when the context and quota scope also match. A confident negative suppresses SAP tool and skill retrieval results for that search, retaining permitted session state tools for a scoped worker. Short queries, uncertain results, errors and cancellation keep tools. Hard mode, delegated `execute_step` and `LLM_AGENT_TOOL_GATE=off` bypass the gate and still use the translation. Analysis waits for completion or caller cancellation. For each subtask, RAG independently retrieves reader/writer seeds (defaults 2/1), applies the existing step-kind selection, including permitted object clusters and companions, and merges the tool names in first-occurrence order. Skills are searched once on the whole translated step. The tool-rag info log records subtasks and their selected tool names. Workers keep their initial selection throughout the tool loop; FindTools provides explicit recovery with its existing whole-query ranked search. The coordinator configuration is unchanged.
 
 
-> This is the flow through the **primary** agent surfaces — `/mcp/agent/stream/http` (`execute_step`), `/v1/chat/completions`, `/v1/messages`. The two `/v1/*` handlers build their per-request connection via `establishRequestConnection` (`request-connection.ts`); `/mcp/agent/stream/http` builds its own via the local `buildConnectionForDestination` in `agent-mcp.ts`. All three then call `getSmartAgent` directly, enter the per-request ALS scope through `runWithRequestConnection` (exported from `agent-manager.ts`), then the chat surfaces converge on the selected chat coordinator shown in Step 4, and `execute_step` on its executor (Step 4 explains why).
+> This is the flow through the **primary** agent surfaces — `/mcp/agent/stream/http` (`execute_step`), `/v1/chat/completions`, `/v1/messages`. The two `/v1/*` handlers build their per-request connection via `establishRequestConnection` (`request-connection.ts`); `/mcp/agent/stream/http` builds its own via `buildConnectionForDestination` in `lib/background-connection.ts`. All three then call `getSmartAgent` directly, enter the per-request ALS scope through `runWithRequestConnection` (exported from `agent-manager.ts`), then the chat surfaces converge on the selected chat coordinator shown in Step 4, and `execute_step` on its executor (Step 4 explains why).
 
 #### Step 1 — Connection + Agent Handle
 
@@ -746,7 +620,7 @@ sequenceDiagram
     Exec-->>Handle: response text for this step
 ```
 
-There is **no HTTP self-call** to `/mcp/stream/http` here: `buildEmbeddedMcpAdapter()` (`agent-manager.ts`) wires the executor's tools straight to the in-process `HandlerExporter` from `@mcp-abap-adt/lib`, wrapped by `McpClientAdapter` (`transport: 'embedded'`). See §16 "Agent Tool Access: Embedded, Not Self-Loop-HTTP" for the full picture.
+The embedded adapter in `agent-manager.ts` calls `HandlerExporter` through `McpClientAdapter`.
 
 #### Step 4 - Chat coordinator and fixed answer forwarding
 
@@ -900,7 +774,7 @@ graph TB
     REQ -->|"Has X-SAP-Destination?"| CHECK{Destination<br/>header?}
 
     CHECK -->|Yes| DEST_PATH["Destination Path"]
-    CHECK -->|No| DIRECT_PATH["Direct Path"]
+    CHECK -->|No| NO_DEST["Select a destination for SAP work"]
 
     subgraph "Destination Path (BTP)"
         DEST_PATH --> DR[destinationResolver.ts<br/>getDestination via Cloud SDK]
@@ -915,26 +789,10 @@ graph TB
         PROXY_CHECK -->|Internet| INTERNET[Direct HTTPS]
     end
 
-    subgraph "Direct Path"
-        DIRECT_PATH --> HV[header-validator<br/>validateAuthHeaders]
-        HV --> DIRECT_KIND{x-sap-system-type?<br/>default onprem}
-
-        DIRECT_KIND -->|onprem / legacy| BASIC_CONN[AdtOnPremConnector<br/>OnPremHttpTransport]
-        DIRECT_KIND -->|cloud| JWT_CONN[AdtCloudConnector<br/>CloudHttpTransport]
-        BASIC_CONN --> CRED{Auth?}
-        JWT_CONN --> CRED
-        CRED -->|Basic| BASIC_CRED[BasicAuthProvider]
-        CRED -->|JWT| JWT_CRED[TokenAuthProvider.fixed]
-        CRED -->|other| NO_CONN[throws<br/>use a BTP destination]
-    end
-
     style DEST_PATH fill:#2563eb,color:#fff
-    style DIRECT_PATH fill:#16a34a,color:#fff
     style CLOUD_SDK1 fill:#1e40af,color:#fff
     style CLOUD_SDK2 fill:#1e40af,color:#fff
     style CLOUD_SDK3 fill:#1e40af,color:#fff
-    style BASIC_CONN fill:#15803d,color:#fff
-    style JWT_CONN fill:#15803d,color:#fff
 ```
 
 ### Connection Classes
@@ -962,33 +820,13 @@ classDiagram
         -fetchCsrfToken(url)
     }
 
-    class AdtOnPremConnector {
-        <<from @mcp-abap-adt/connection>>
-        +credential: BasicAuthProvider | TokenAuthProvider
-        -transport: OnPremHttpTransport
-        +endSession() waits for LOCK..UNLOCK, then disconnect()
-    }
-
-    class AdtCloudConnector {
-        <<from @mcp-abap-adt/connection>>
-        +credential: BasicAuthProvider | TokenAuthProvider
-        -transport: CloudHttpTransport
-        +endSession() waits for LOCK..UNLOCK, then disconnect()
-    }
-
     AbapConnection <|.. CloudSdkAbapConnection
-    AbapConnection <|.. AdtOnPremConnector
-    AbapConnection <|.. AdtCloudConnector
 
     class connectionFactory {
-        +createConnection(options) AbapConnection
-        +isCloudSdkConnection(conn) boolean
-        +getConnectionTypeName(conn) string
+        +createConnection(options) CloudSdkAbapConnection
     }
 
-    connectionFactory --> CloudSdkAbapConnection : destinationName present
-    connectionFactory --> AdtOnPremConnector : direct URL + Basic
-    connectionFactory --> AdtCloudConnector : direct URL + JWT
+    connectionFactory --> CloudSdkAbapConnection : named SAP destination
 ```
 
 ---
@@ -1091,7 +929,7 @@ graph LR
 
 **Note:** the primary agent/LLM surfaces (`/mcp/agent/stream/http` `execute_step`, `/v1/chat/completions`, `/v1/messages`) are plain Express routes, not CDS services — they are not in this diagram. See §1 and §7.
 
-**Note:** The Stream-HTTP MCP endpoint (`POST /mcp/stream/http`) is **not** a CDS function — it is a custom Express route registered in `server.ts` during `cds.on('bootstrap')`.
+`server.ts` registers `POST /mcp/agent/stream/http` during `cds.on('bootstrap')`.
 
 ---
 
@@ -1111,7 +949,6 @@ graph TB
         AC2["agent-config.ts"]
         ES["env-setup.ts"]
         DR2["destinationResolver.ts"]
-        MM2["mcp-manager.ts<br/>(raw /mcp/stream/http path)"]
         RC["request-connection.ts<br/>establishRequestConnection<br/>(/v1/chat/completions, /v1/messages)"]
         AM["agent-mcp.ts<br/>buildConnectionForDestination<br/>(/mcp/agent/stream/http)"]
     end
@@ -1122,11 +959,9 @@ graph TB
     VCAP -->|destination credentials| DR2
     DEF_ENV -->|VCAP_SERVICES mock| DR2
     DOT_ENV -->|LLM keys| ES
-    HEADERS -->|X-SAP-Destination<br/>X-SAP-URL, Authorization,<br/>x-sap-login, x-sap-password,<br/>x-sap-client, x-sap-system-type,<br/>x-sap-responsible, x-sap-master-system| MM2
     HEADERS -->|x-sap-destination, Authorization,<br/>x-sap-login, x-sap-password,<br/>x-sap-client, x-sap-system-type,<br/>x-sap-responsible, x-sap-master-system| RC
     HEADERS -->|x-sap-destination, x-sap-login,<br/>x-sap-password, x-sap-client,<br/>x-sap-system-type, x-sap-responsible,<br/>x-sap-master-system, Authorization| AM
     RC -->|resolveDestinationSapConfig| DR2
-    MM2 -->|resolveDestinationSapConfig| DR2
     AM -->|resolveDestinationSapConfig| DR2
 
     style HEADERS fill:#dc2626,color:#fff
@@ -1193,7 +1028,6 @@ Run `npm run eval:tools -- --bundle srv/tool-embeddings.879dc890b222.json --stor
 |--------|---------|
 | `Authorization` | Bearer JWT or Basic auth for XSUAA |
 | `X-SAP-Destination` | BTP Destination name → triggers CloudSdkAbapConnection |
-| `X-SAP-URL` | Direct SAP system URL (no destination) |
 | `X-SAP-Client` | SAP client number; overrides the destination's `sap-client` |
 | `X-SAP-Login` / `X-SAP-Password` | Override destination auth with Basic; the uppercased login is the responsible fallback when systeminformation is unavailable |
 | `X-SAP-Responsible` | Stated responsible person; overrides lookup and login |
@@ -1210,11 +1044,9 @@ Run `npm run eval:tools -- --bundle srv/tool-embeddings.879dc890b222.json --stor
 ```mermaid
 graph TB
     subgraph "@mcp-abap-adt ecosystem"
-        CORE["@mcp-abap-adt/lib<br/>EmbeddableMcpServer (raw MCP),<br/>HandlerExporter (agent in-process)"]
-        CONN_PKG["@mcp-abap-adt/connection<br/>AbapConnection, SapConfig,<br/>AdtOnPremConnector, AdtCloudConnector"]
-        HV_PKG["@mcp-abap-adt/header-validator<br/>validateAuthHeaders"]
+        CORE["@mcp-abap-adt/lib<br/>HandlerExporter and state contracts"]
+        CONN_PKG["@mcp-abap-adt/connection<br/>AbapConnection, SapConfig"]
         IFACE_ADT["@mcp-abap-adt/interfaces-adt-connection<br/>IAbapConnection, IAdtWireResponse"]
-        AUTH_PROVIDERS["@mcp-abap-adt/auth-providers<br/>BasicAuthProvider, TokenAuthProvider"]
         IFACE_NET["@mcp-abap-adt/interfaces-network<br/>HEADER_* constants"]
         IFACE_UTILS["@mcp-abap-adt/interfaces-utils<br/>ILogger"]
         AICORE_AUTH["@mcp-abap-adt/sap-aicore-auth<br/>serviceKeyCredential"]
@@ -1362,7 +1194,7 @@ Each destination has its own cached `McpClientAdapter`, but that adapter is **no
 
 ### Per-Request Architecture (No Server Cache)
 
-Every MCP request creates a **fresh** Connection + MCP Server + Transport. No session caching. This eliminates stale credential/state issues but means each request independently resolves destinations and creates CSRF tokens.
+Each MCP request creates a server and transport. A standalone SAP step owns its connection until the step ends. A hub session can hold a connection and reuse it while the SAP credential and destination still match.
 
 ### Two Auth Layers
 
@@ -1414,11 +1246,9 @@ RunScript call, the hub lists what the worker's recording client offers and
 returns that run's dispatcher, which calls through the same client in the
 worker's captured async context (profile, roles, read-only ceiling, tool
 journal; no tool-result cap, since the script reads the answer). Two runs on
-one session binding thus each keep their own caller's reach. A plain MCP
-caller has no worker client, so its scripts reach no hub or external tool.
-Discovery grants nothing.
+one session binding each keep their own caller's permissions.
 
-The agent does **not** call its own `/mcp/stream/http` over HTTP. `buildEmbeddedMcpAdapter()` (`agent-manager.ts`) builds an **in-process** MCP client: `HandlerExporter` (`@mcp-abap-adt/lib`) yields tool handlers directly, which are wrapped in `MCPClientWrapper` with `transport: 'embedded'` and adapted to `IMcpClient` via `McpClientAdapter`. The per-request ABAP connection is injected into the handler context (via `connectionALS`), not resolved through an HTTP round-trip. This means the LLM agent uses the same tool handlers that `mcp-abap-adt` exposes over `/mcp/stream/http`, without an actual network hop.
+`buildEmbeddedMcpAdapter()` obtains in-process ABAP tool handlers and wraps them with `MCPClientWrapper` and `McpClientAdapter`. `connectionALS` injects the authenticated connection into the handler context.
 
 ```mermaid
 graph LR
@@ -1432,10 +1262,10 @@ graph LR
 
 ### Stateless by Default
 
-- **Raw MCP protocol** (`/mcp/stream/http`) is stateless per request: `MCP_ENABLE_SESSION_STORAGE=false` by default, no cross-request MCP session store
+- The agent MCP transport issues no `Mcp-Session-Id`. Explicit hub sessions use `x-clh-session` or the supported tool argument.
 - **Exception — `/v1/chat/completions` server-managed sessions:** the OpenAI handler keeps a process-local `sessionStore` of chat history keyed by session+user (`session-store.ts`), expired after the session TTL of inactivity by a periodic cleanup (`LLM_AGENT_SESSION_TTL_MS`, default 60 min). This is conversation history, not connection or agent state
 - **Agent handles** (`SmartAgentHandle`) are cached **per destination for the process lifetime** — reused across requests, cleared only on shutdown cleanup (no TTL). The 30-min TTL above applies to OpenAI chat history, not to agent instances
-- Fresh auth on every **SAP-touching** request — the raw MCP path and the agent/tool-execution endpoints (`/mcp/stream/http`, `/mcp/agent/stream/http`, `POST /v1/chat/completions`, `POST /v1/messages`) build a per-request SAP connection from the caller's credentials, never a cached connection. The non-SAP-connection routes (`/v1/models`, `/v1/usage`, `/v1/destinations/*`, `/v1/token`) create no per-request SAP connection — some touch `getSmartAgent()`/`refreshDestinations()` for metadata or destination warm-up, but none open a caller-credentialed ABAP connection
+- Each SAP-backed call validates its credentials. A standalone call establishes a connection for the request, while a session-bound call may reuse the session connection. Metadata routes such as `/v1/models` and `/v1/token` open no caller SAP connection.
 
 ### Upstream throttling is a 5xx to our caller, never a 429
 
@@ -1532,9 +1362,7 @@ the second; `srv/lib/gatekeeper.ts` joins them to the real stores.
   and delivered through lib's `RequestContext`, so each run sees only its own
   (`srv/lib/request-system-context.ts`), from the caller's `x-sap-*` headers:
   `x-sap-responsible` overrides the connected user from systeminformation;
-  uppercased `x-sap-login` is the fallback on every system type, including PP. The raw MCP route
-  enters the same scope around the transport (`McpServerResult.handle` in
-  `mcp-manager.ts`). A create with no responsible is refused by lib
+  uppercased `x-sap-login` is the fallback on every system type, including principal propagation. A create with no responsible is refused by lib
   (`system_context_missing`) before any request.
 - **Closed destinations.** Every channel refuses a closed destination before
   attempting a connection to it.

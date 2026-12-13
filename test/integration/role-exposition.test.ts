@@ -1,182 +1,79 @@
-import { resolve } from 'node:path';
-import { config } from 'dotenv';
+import type { JSONRPCRequest } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
 
-// Load .env from project root
-config({ path: resolve(__dirname, '../../.env') });
+const baseUrl = process.env.TEST_BASE_URL;
+const describeIfConfigured = baseUrl ? describe : describe.skip;
+const toolList = z.object({
+  result: z.object({ tools: z.array(z.object({ name: z.string() })) }),
+});
 
-const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:4004';
-const SAP_URL = process.env.SAP_URL;
-const SAP_AUTH_TYPE = process.env.SAP_AUTH_TYPE || 'jwt';
-const SAP_JWT_TOKEN = process.env.SAP_JWT_TOKEN;
-
-/** Mocked users from package.json cds.requires.auth */
-const USERS = {
-  alice: {
-    roles: ['MCP_Admin', 'MCP_Developer', 'MCP_Reader'],
-    expectedGroups: ['readonly', 'search', 'system', 'high'],
-  },
-  bob: {
-    roles: ['MCP_Developer', 'MCP_Reader'],
-    expectedGroups: ['readonly', 'search', 'system', 'high'],
-  },
-  carol: {
-    roles: ['MCP_Reader'],
-    expectedGroups: ['readonly', 'search', 'system'],
-  },
-  dave: {
-    roles: ['MCP_Reader'],
-    expectedGroups: ['readonly', 'search', 'system'],
-  },
-};
-
-function basicAuth(user: string): string {
-  return `Basic ${Buffer.from(`${user}:`).toString('base64')}`;
-}
-
-function sapHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
+function request(user: string | undefined, message: JSONRPCRequest) {
+  const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
+    ...(user
+      ? { Authorization: `Basic ${Buffer.from(`${user}:`).toString('base64')}` }
+      : {}),
   };
-  if (SAP_URL) headers['x-sap-url'] = SAP_URL;
-  if (SAP_AUTH_TYPE) headers['x-sap-auth-type'] = SAP_AUTH_TYPE;
-  if (SAP_JWT_TOKEN) headers['x-sap-jwt-token'] = SAP_JWT_TOKEN;
-  return headers;
-}
-
-async function mcpRequest(
-  user: string,
-  method: string,
-  params: Record<string, unknown> = {},
-  id = 1,
-): Promise<{ status: number; body: unknown }> {
-  const res = await fetch(`${BASE_URL}/mcp/stream/http`, {
+  return fetch(`${baseUrl}/mcp/agent/stream/http`, {
     method: 'POST',
-    headers: {
-      ...sapHeaders(),
-      Authorization: basicAuth(user),
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id,
-      method,
-      params,
-    }),
+    headers,
+    body: JSON.stringify(message),
   });
-
-  let body: unknown;
-  const text = await res.text();
-  try {
-    body = JSON.parse(text);
-  } catch {
-    body = text;
-  }
-  return { status: res.status, body };
 }
 
-function getToolCount(body: unknown): number {
-  const result = (body as { result?: { tools?: unknown[] } })?.result;
-  return result?.tools?.length ?? 0;
+function listTools(user?: string) {
+  return request(user, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
 }
 
-function getToolNames(body: unknown): string[] {
-  const result = (body as { result?: { tools?: { name: string }[] } })?.result;
-  return (result?.tools ?? []).map((t) => t.name).sort();
-}
-
-const skipReason =
-  !SAP_URL || !SAP_JWT_TOKEN
-    ? 'Skipped: SAP_URL and SAP_JWT_TOKEN must be set in .env'
-    : undefined;
-
-const describeIfConfigured = skipReason ? describe.skip : describe;
-
-describeIfConfigured('Role-based exposition (integration)', () => {
-  jest.setTimeout(30_000);
-
-  for (const [user, config] of Object.entries(USERS)) {
-    describe(`user: ${user} (${config.roles.join(', ')})`, () => {
-      let toolNames: string[] = [];
-      let toolCount = 0;
-
-      beforeAll(async () => {
-        // Initialize MCP session
-        const init = await mcpRequest(user, 'initialize', {
-          protocolVersion: '2025-03-26',
-          capabilities: {},
-          clientInfo: { name: 'test', version: '1.0' },
-        });
-        expect(init.status).toBe(200);
-
-        // List tools
-        const list = await mcpRequest(user, 'tools/list', {}, 2);
-        expect(list.status).toBe(200);
-        toolNames = getToolNames(list.body);
-        toolCount = getToolCount(list.body);
-      });
-
-      it('should return tools', () => {
-        expect(toolCount).toBeGreaterThan(0);
-      });
-
-      if (!config.roles.includes('MCP_Developer')) {
-        it('should NOT include high-level CRUD tools', () => {
-          const crudTools = toolNames.filter(
-            (t) =>
-              t.startsWith('Create') ||
-              t.startsWith('Update') ||
-              t.startsWith('Delete'),
-          );
-          expect(crudTools).toEqual([]);
-        });
-      }
-
-      if (config.roles.includes('MCP_Developer')) {
-        it('should include high-level CRUD tools', () => {
-          const hasCreate = toolNames.some((t) => t.startsWith('Create'));
-          expect(hasCreate).toBe(true);
-        });
-      }
-
-      it('should include system diagnostics', () => {
-        expect(
-          toolNames.some((t) => t === 'GetWhereUsed' || t === 'GetSqlQuery'),
-        ).toBe(true);
-      });
-
-      // The hub serves no compact facade tool, to any role.
-      it('should NOT include compact handler tools', () => {
-        const compactTools = toolNames.filter((t) => t.startsWith('Handler'));
-        expect(compactTools).toEqual([]);
-      });
-
-      it('should always include read and search tools', () => {
-        const hasRead = toolNames.some((t) => t.startsWith('Read'));
-        const hasSearch = toolNames.some((t) => t === 'SearchObject');
-        expect(hasRead).toBe(true);
-        expect(hasSearch).toBe(true);
-      });
-    });
-  }
-
-  it('tool counts should increase with higher roles', async () => {
-    const counts: Record<string, number> = {};
-
-    for (const user of ['dave', 'carol', 'bob', 'alice']) {
-      const init = await mcpRequest(user, 'initialize', {
+describeIfConfigured('Agent MCP role exposition with development auth', () => {
+  test('negotiates MCP without allocating a transport session', async () => {
+    const response = await request('carol', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
         protocolVersion: '2025-03-26',
         capabilities: {},
-        clientInfo: { name: 'test', version: '1.0' },
-      });
-      expect(init.status).toBe(200);
+        clientInfo: { name: 'role-exposition-test', version: '1.0.0' },
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.has('mcp-session-id')).toBe(false);
+    expect(await response.json()).toMatchObject({
+      result: {
+        protocolVersion: '2025-03-26',
+        serverInfo: { name: 'cloud-llm-hub-agent' },
+      },
+    });
+  });
 
-      const list = await mcpRequest(user, 'tools/list', {}, 2);
-      counts[user] = getToolCount(list.body);
-    }
+  test.each([
+    { user: 'alice', admin: true },
+    { user: 'bob', admin: false },
+    { user: 'carol', admin: false },
+    { user: 'dave', admin: false },
+  ])('$user can discover agent tools', async ({ user, admin }) => {
+    const response = await listTools(user);
+    expect(response.status).toBe(200);
+    const { result } = toolList.parse(await response.json());
+    const names = result.tools.map(({ name }) => name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'list_destinations',
+        'execute_step',
+        'session_open',
+        'session_close',
+      ]),
+    );
+    expect(names.includes('session_set_models')).toBe(admin);
+  });
 
-    // Admin adds no tools; both Reader users expose the same tools.
-    expect(counts.dave).toBe(counts.carol);
-    expect(counts.carol).toBeLessThan(counts.bob);
-    expect(counts.bob).toBe(counts.alice);
+  test('a caller without credentials cannot discover agent tools', async () => {
+    const response = await listTools();
+    expect([401, 403]).toContain(response.status);
+    expect(await response.json()).toMatchObject({
+      error: response.status === 401 ? 'Unauthorized' : 'Forbidden',
+    });
   });
 });

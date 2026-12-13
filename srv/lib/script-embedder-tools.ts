@@ -11,8 +11,8 @@
  * scope and keeps it. Each later call of the script runs in the async context
  * captured there — the worker's user, hub session, roles and profile — and
  * goes through the same client: what a direct call refuses, a script call
- * refuses with the same words. Without a caller scope (plain MCP, a caller
- * without a recording client) a script reaches no hub or external tool.
+ * refuses with the same words. A script needs the recording client
+ * caller scope to reach hub or external tools.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type {

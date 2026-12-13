@@ -25,7 +25,7 @@ const basic = {
   authenticationType: 'BasicAuthentication',
 };
 
-function jwt(token: string, jwtFromHubBearer?: boolean) {
+function jwt(token: string) {
   return {
     sapConfig: {
       url: 'https://sap/path',
@@ -33,14 +33,16 @@ function jwt(token: string, jwtFromHubBearer?: boolean) {
       authType: 'jwt' as const,
       jwtToken: token,
     },
-    jwtFromHubBearer,
+    destinationName: 'SAP',
+    authenticationType: 'PrincipalPropagation',
+    jwt: token,
   };
 }
 
 describe('stateBindingKey', () => {
   it('keeps a hub bearer refresh in the same binding without merging identity cache keys', () => {
-    const first = bind(jwt('first', true));
-    const refreshed = bind(jwt('second', true));
+    const first = bind(jwt('first'));
+    const refreshed = bind(jwt('second'));
     expect(stateBindingKey(first, 'alice')).toContain('jwt-user:alice');
     expect(stateBindingKey(first, 'alice')).toBe(
       stateBindingKey(refreshed, 'alice'),
@@ -50,47 +52,6 @@ describe('stateBindingKey', () => {
     );
     expect(connectionSapIdentity(first)).not.toBe(
       connectionSapIdentity(refreshed),
-    );
-  });
-
-  it('derives the hub bearer from the request JWT when no flag is given', () => {
-    const forwarded = (token: string) =>
-      bind({
-        sapConfig: {
-          url: 'https://sap/path',
-          client: '100',
-          authType: 'jwt' as const,
-          jwtToken: token,
-        },
-        jwt: token,
-      });
-    const direct = bind({
-      sapConfig: {
-        url: 'https://sap/path',
-        client: '100',
-        authType: 'jwt' as const,
-        jwtToken: 'direct',
-      },
-      jwt: 'hub-bearer',
-    });
-    expect(stateBindingKey(forwarded('a'), 'alice')).toBe(
-      stateBindingKey(forwarded('b'), 'alice'),
-    );
-    expect(stateBindingKey(direct, 'alice')).toBe(
-      connectionSapIdentity(direct),
-    );
-  });
-
-  it('keeps the hash for direct SAP JWTs, including the default flag', () => {
-    const first = bind(jwt('direct-first'));
-    const second = bind(jwt('direct-second', false));
-    expect(stateBindingKey(first, 'alice')).toBe(connectionSapIdentity(first));
-    expect(stateBindingKey(first, 'alice')).not.toContain('direct-first');
-    expect(stateBindingKey(first, 'alice')).not.toBe(
-      stateBindingKey(second, 'alice'),
-    );
-    expect(stateBindingKey(first, 'alice')).not.toBe(
-      stateBindingKey(bind(jwt('direct-first', true)), 'alice'),
     );
   });
 
@@ -114,7 +75,6 @@ describe('stateBindingKey', () => {
       { ...basic, sapConfig: { ...basic.sapConfig, client: '200' } },
       { ...basic, destinationName: 'OTHER' },
       { ...basic, systemType: 'cloud' as const },
-      { ...basic, destinationName: undefined },
     ]) {
       expect(stateBindingKey(bind(different), 'alice')).not.toBe(key);
     }
@@ -126,7 +86,6 @@ describe('stateBindingKey', () => {
       },
       destinationName: 'TECH',
       authenticationType: 'OAuth2ClientCredentials',
-      jwtFromHubBearer: true,
     });
     expect(stateBindingKey(dest, 'alice')).toBe(connectionSapIdentity(dest));
     expect(stateBindingKey(dest, 'alice')).toContain('dest:TECH');
@@ -134,10 +93,7 @@ describe('stateBindingKey', () => {
 
   it('uses the stable hub user only for an identified user-dependent destination', () => {
     const input = {
-      ...jwt('forwarded', true),
-      destinationName: 'SAP',
-      authenticationType: 'PrincipalPropagation',
-      jwt: 'forwarded',
+      ...jwt('forwarded'),
     };
     expect(stateBindingKey(bind(input), 'alice')).toContain('jwt-user:alice');
     expect(

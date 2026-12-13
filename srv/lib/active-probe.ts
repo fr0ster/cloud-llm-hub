@@ -102,15 +102,10 @@ export async function runActiveDestinationProbe(
   const proxyType = resolved.proxyType ?? 'Internet';
 
   const t0 = now();
-  // Must pass destinationName so the factory selects CloudSdkAbapConnection
-  // (Cloud SDK + Cloud Connector + probe()), not the base direct connection.
   const conn = createConnection({
     sapConfig,
     destinationName: resolved.destinationName,
-  }) as unknown as {
-    probe(path: string): Promise<{ httpCode: number; rawMessage: string }>;
-    closeSession?: () => Promise<void>;
-  };
+  });
 
   // Building a connection costs one SAP session: CloudSdkAbapConnection presents
   // a SAP_SESSIONID of its own, and SAP holds a session per distinct value until
@@ -123,7 +118,7 @@ export async function runActiveDestinationProbe(
     ({ httpCode, rawMessage } = await conn.probe(PROBE_PATH));
   } finally {
     try {
-      await conn.closeSession?.();
+      await conn.closeSession();
     } finally {
       processConnectionClosed(conn);
     }

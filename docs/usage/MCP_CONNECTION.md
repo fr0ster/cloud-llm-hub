@@ -1,13 +1,13 @@
 # MCP Stream-HTTP Connection
 
-Cloud LLM Hub provides an MCP (Model Context Protocol) proxy at `/mcp/stream/http`
-that connects AI assistants to SAP ABAP systems via BTP Destinations.
+Cloud LLM Hub provides its agent over the Model Context Protocol (MCP) at `/mcp/agent/stream/http`
+for external clients coordinating SAP work through BTP destinations.
 
 ## Endpoint
 
 | Method | Path               | Description                     |
 |--------|--------------------|---------------------------------|
-| POST   | `/mcp/stream/http` | MCP Stream-HTTP (JSON-RPC 2.0)  |
+| POST   | `/mcp/agent/stream/http` | MCP Stream-HTTP (JSON-RPC 2.0)  |
 
 **Protocol:** [MCP Specification](https://modelcontextprotocol.io/specification)
 **Transport:** StreamableHTTP (request-response with SSE streaming)
@@ -31,13 +31,9 @@ change anything in the system?
 | **Reader** | everything that changes nothing — reading objects and source, search, and system diagnostics (structure, where-used, dumps, profiler data, `GetSqlQuery`) | Read tools |
 | **Developer** | Reader, plus the high-level tools that change things — create / update / delete / activate, and running ABAP | Read and write tools |
 
-The hub serves the core tool sets, including read envelope tools. It does not
-serve the upstream low-level write group or the compact facade.
-
-**Your role is not the only filter.** The server then drops any tool that does not apply to the system
-behind your destination — each tool declares an `available_in`, and an
-on-premise destination and an ABAP Cloud one therefore expose different sets.
-The exact `tools/list` contents depend on the destination and channel.
+The agent MCP lists orchestration, destination, session, execution and RAG tools.
+The executor selects ABAP handlers according to caller roles, the selected
+agent profile, access restrictions, and the destination's SAP system type.
 
 Tool access and administration use separate role collections:
 
@@ -104,18 +100,18 @@ This is not a retry-able condition. Get the role assigned, or use a tool your ro
 | `Authorization`     | Yes      | `Bearer <XSUAA_JWT_TOKEN>`              |
 | `Content-Type`      | Yes      | `application/json`                       |
 | `Accept`            | Yes      | `application/json, text/event-stream`    |
-| `X-SAP-Destination` | Yes      | BTP Destination name (e.g. `S4HANA_DEV`) |
+| `X-SAP-Destination` | For SAP tasks without a `destination` argument | Default BTP destination |
 
 ## Connection Flow
 
 ### Step 1: Initialize
 
 ```bash
-curl -X POST "$BASE_URL/mcp/stream/http" \
+curl -X POST "$BASE_URL/mcp/agent/stream/http" \
   -H "Authorization: Bearer $JWT" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "X-SAP-Destination: S4HANA_DEV" \
+  -H "X-SAP-Destination: $SAP_DESTINATION" \
   -d '{
     "jsonrpc": "2.0",
     "id": "1",
@@ -131,41 +127,40 @@ curl -X POST "$BASE_URL/mcp/stream/http" \
   }'
 ```
 
-The transport is **stateless** (`sessionIdGenerator: undefined`, `srv/mcp-manager.ts`): no `Mcp-Session-Id` is returned and none is needed. Every request stands alone and carries its own `x-sap-*` headers.
+The transport issues no `Mcp-Session-Id`. To keep context and a SAP connection
+across steps, call `session_open` and pass its key in `x-clh-session` or the
+supported tool argument. Call `session_close` to release the session.
 
 ### Step 2: List Available Tools
 
 ```bash
-curl -X POST "$BASE_URL/mcp/stream/http" \
+curl -X POST "$BASE_URL/mcp/agent/stream/http" \
   -H "Authorization: Bearer $JWT" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "X-SAP-Destination: S4HANA_DEV" \
+  -H "X-SAP-Destination: $SAP_DESTINATION" \
   -d '{"jsonrpc": "2.0", "id": "2", "method": "tools/list"}'
 ```
 
-Which tools come back depends on two filters: your role (a Reader is allowed up
-to 64, a Developer up to 247) and the destination's system type, which drops
-tools that do not apply to it. The list is therefore never longer than your
-role's count, and usually shorter.
+The result includes `list_destinations`, `execute_step`, session and
+orchestration tools, and role-appropriate RAG operations.
 
 ### Step 3: Call a Tool
 
 ```bash
-curl -X POST "$BASE_URL/mcp/stream/http" \
+curl -X POST "$BASE_URL/mcp/agent/stream/http" \
   -H "Authorization: Bearer $JWT" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "X-SAP-Destination: S4HANA_DEV" \
+  -H "X-SAP-Destination: $SAP_DESTINATION" \
   -d '{
     "jsonrpc": "2.0",
     "id": "3",
     "method": "tools/call",
     "params": {
-      "name": "search_objects",
+      "name": "execute_step",
       "arguments": {
-        "query": "ZCL_*",
-        "type": "CLAS"
+        "task": "Find classes matching ZCL_* and summarize their purpose."
       }
     }
   }'
@@ -187,10 +182,10 @@ Or configure manually in `~/.config/Code/User/globalStorage/saoudrizwan.claude-d
 {
   "mcpServers": {
     "cloud-llm-hub": {
-      "url": "https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http",
+      "url": "https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http",
       "headers": {
         "Authorization": "Bearer <XSUAA_JWT_TOKEN>",
-        "X-SAP-Destination": "S4HANA_DEV"
+        "X-SAP-Destination": "<destination-name>"
       }
     }
   }
@@ -205,10 +200,10 @@ In `claude_desktop_config.json`:
 {
   "mcpServers": {
     "sap-abap": {
-      "url": "https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http",
+      "url": "https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http",
       "headers": {
         "Authorization": "Bearer <XSUAA_JWT_TOKEN>",
-        "X-SAP-Destination": "S4HANA_DEV"
+        "X-SAP-Destination": "<destination-name>"
       }
     }
   }
@@ -222,12 +217,12 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const transport = new StreamableHTTPClientTransport(
-  new URL('https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http'),
+  new URL('https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http'),
   {
     requestInit: {
       headers: {
         'Authorization': `Bearer ${XSUAA_JWT_TOKEN}`,
-        'X-SAP-Destination': 'S4HANA_DEV',
+        'X-SAP-Destination': '<destination-name>',
       },
     },
   }
@@ -240,8 +235,8 @@ const tools = await client.listTools();
 console.log(`Available tools: ${tools.tools.length}`);
 
 const result = await client.callTool({
-  name: 'search_objects',
-  arguments: { query: 'ZCL_*', type: 'CLAS' },
+  name: 'execute_step',
+  arguments: { task: 'Find classes matching ZCL_* and summarize their purpose.' },
 });
 console.log(result);
 ```
@@ -260,7 +255,7 @@ curl "$BASE_URL/odata/v4/auth/CheckAuth()" -H "Authorization: Bearer $JWT"
 curl "$BASE_URL/odata/v4/mcp-proxy/Health()" -H "Authorization: Bearer $JWT"
 
 # Probe destination connectivity
-curl "$BASE_URL/odata/v4/mcp-proxy/ProbeDestination(destination='S4HANA_DEV')" \
+curl "$BASE_URL/odata/v4/mcp-proxy/ProbeDestination(destination='<destination-name>')" \
   -H "Authorization: Bearer $JWT"
 
 # Agent health
@@ -277,10 +272,10 @@ For local development against a deployed `cloud-llm-hub-srv`, the repo ships a w
 npm install                        # ships @mcp-abap-adt/proxy as a devDependency
 cf login --sso
 cf target -o <your-org> -s <space>
-npm run proxy S4HANA_DEV           # destination is positional; defaults to server-side default
+npm run proxy "$SAP_DESTINATION"           # destination is positional; defaults to server-side default
 ```
 
-The proxy listens on `http://localhost:3001/mcp/stream/http` and forwards every request to the live `cloud-llm-hub-srv` route in the targeted CF subaccount. On first launch it triggers an interactive OAuth flow in your default browser; subsequent calls reuse the cached session until it expires (≈24h).
+The proxy listens on `http://localhost:3001/mcp/agent/stream/http` and forwards every request to the live `cloud-llm-hub-srv` route in the targeted CF subaccount. On first launch it triggers an interactive OAuth flow in your default browser; subsequent calls reuse the cached session until it expires (≈24h).
 
 ### What the script does on each launch
 

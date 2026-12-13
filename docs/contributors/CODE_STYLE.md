@@ -238,11 +238,11 @@ Formatting rules are configured in `biome.json`. Key settings:
 // ✅ Good
 import cds, { Request } from '@sap/cds';
 import { executeHttpRequest } from '@sap-cloud-sdk/http-client';
-import { MCPManager } from './mcp-manager';
+import { createAgentMcpServerForRequest } from './agent-mcp';
 import { getDestination } from './connections';
 
 // ❌ Bad (mixed order)
-import { MCPManager } from './mcp-manager';
+import { createAgentMcpServerForRequest } from './agent-mcp';
 import cds from '@sap/cds';
 import { getDestination } from './connections';
 ```
@@ -340,7 +340,7 @@ it('works', async () => {});
 
 ```typescript
 // ✅ Good
-const token = process.env.SAP_JWT_TOKEN;
+const token = process.env.MCP_XSUAA_TOKEN;
 const config = readConfigFromFile('config.json');
 
 // ❌ Bad

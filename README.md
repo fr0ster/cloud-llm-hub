@@ -17,7 +17,7 @@
 | -------------- | --------------------------------------------------------------------------------- |
 | `app/`         | SAP BTP approuter scaffolding and local default-env configuration                 |
 | `db/`          | CAP data models (currently unused, reserved for future persistence)               |
-| `srv/`         | MCP proxy implementation (`mcp-proxy.ts`, `mcp-manager.ts`, connectivity helpers) |
+| `srv/`         | MCP proxy implementation (`mcp-proxy.ts`, `agent-mcp.ts`, connectivity helpers) |
 | `docs/`        | End-user and operator documentation (usage guides, ADRs, testing cheatsheets)     |
 | `tools/`       | Utility scripts (e.g., `update-cline-connection.js` for Cline header sync)        |
 
@@ -93,10 +93,9 @@ Tool-loop iteration and tool-call limits are off by default. Set `LLM_AGENT_MAX_
 
 ## Streamable HTTP & Session Handling
 
-- The proxy exposes the Stream-HTTP endpoint (`POST /mcp/stream/http`). The route is registered in `srv/server.ts`; the MCP server (one per hub session, else one per request) and a transport per request are built in `srv/mcp-manager.ts`. (`srv/mcp-proxy.ts` is the OData service — Health, ProbeDestination, ListDestinations.)
+- The agent MCP uses Streamable HTTP at `POST /mcp/agent/stream/http`. `srv/server.ts` registers the route and `srv/agent-mcp.ts` builds the MCP server and transport for each request. The OData service in `srv/mcp-proxy.ts` provides health and destination diagnostics.
 - An **OpenAI-compatible chat endpoint** (`POST /v1/chat/completions`) and an **Anthropic Messages API endpoint** (`POST /v1/messages`) are also available. The Anthropic endpoint enables Claude CLI connections via the `ANTHROPIC_BASE_URL` environment variable — it translates the Anthropic message format through the SmartAgent pipeline and streams back Anthropic-compatible SSE events.
-- Embedded MCP servers live in `srv/mcp-manager.ts`. A request inside a hub session (`x-clh-session`; the system named by a destination, or by `x-sap-url` with its credentials where `LLM_AGENT_DIRECT_SAP_CONNECTION=true` allows it) is served by that session's own library instance on the session's SAP connection, so locks, a batch and read envelopes last as long as the session; the instance goes with the session or when the session's SAP connection is renewed. A request without a session gets a server of its own, ended with the request.
-- The transport is **stateless** (`sessionIdGenerator: undefined` in `srv/mcp-manager.ts`): no `Mcp-Session-Id` is issued and none is expected. Every request carries its own `x-sap-*` headers and gets its own server instance, so there is no session to re-initialize.
+- The transport issues no `Mcp-Session-Id`. For multi-step work, call `session_open` and pass the returned key in `x-clh-session` or the supported tool argument. The hub session retains its authenticated SAP connection across steps.
 - **System type is declared, never guessed:** `x-sap-system-type` (`onprem` | `cloud` | `legacy`), else the destination's `SAP_SYSTEM_TYPE` property, else `onprem`. **Created objects** are attributed to `x-sap-responsible`, else the uppercased `x-sap-login`; a create with neither is refused (`system_context_missing`) before anything reaches SAP. See [SAP Connection Headers](docs/architecture/API_REFERENCE.md#system-type).
 - Detailed connection and session examples are documented in [`docs/usage/MCP_CONNECTION.md`](docs/usage/MCP_CONNECTION.md) and the [`Stream-HTTP` API reference](docs/architecture/API_REFERENCE.md#12-stream-http).
 
@@ -121,7 +120,7 @@ Anthropic shares the chat API key and optional base URL. See
   - Token lifecycle management and refresh
   - Proxy configuration (including Cloud Connector for on-premise destinations)
 - **On-Premise Connectivity**: The Connectivity service is configured in `mta.yaml` with a specified `ConnectorID` for Cloud Connector integration. When a destination with `ProxyType=OnPremise` is used, `executeHttpRequest` automatically routes requests through the Connectivity proxy.
-- The `tools/update-cline-connection.js` utility synchronizes `cline_mcp_settings.json` with SAP JWT tokens and MCP headers. It works both inside the repository (with automatic defaults) and standalone (with explicit `--settings`), and supports both CLI and YAML modes. CLI overrides such as `--mcp-endpoint`, `--mcp-type`, `--mcp-username`, and `--mcp-password ""` allow generating ready-to-apply templates without manual edits.
+- The `tools/update-cline-connection.js` utility synchronizes `cline_mcp_settings.json` with SAP destination settings and MCP authentication headers. It works both inside the repository (with automatic defaults) and standalone (with explicit `--settings`), and supports both CLI and YAML modes. CLI overrides such as `--mcp-endpoint`, `--mcp-type`, `--mcp-username`, and `--mcp-password ""` allow generating ready-to-apply templates without manual edits.
 
 ## Tooling & Tests
 
@@ -170,7 +169,7 @@ Full documentation is organized by purpose in the **[docs/](docs/)** directory �
 - **[📖 Contributing Guide](CONTRIBUTING.md)**
 - **[👥 Contributors](CONTRIBUTORS.md)**
 - **[🎨 Code Style](docs/contributors/CODE_STYLE.md)**
-- **[🔗 Connection Architecture](docs/contributors/CONNECTION_ARCHITECTURE.md)** — BTP destination vs. direct connection factory pattern
+- **[🔗 Connection Architecture](docs/contributors/CONNECTION_ARCHITECTURE.md)** — SAP destination resolution and connection lifecycle
 - **[🔐 CAP Express Auth](docs/development/CAP_EXPRESS_AUTH.md)** — XSUAA + middleware notes
 - **[🌐 Cross-Platform Guide](docs/development/CROSS_PLATFORM_GUIDE.md)** / **[🪟 Windows Setup](docs/development/WINDOWS_SETUP.md)**
 
@@ -221,7 +220,7 @@ Sensitive configuration (like LLM model names, destination names) should not be 
 
 ### SAP access restrictions
 
-The hub applies a single start-time policy across plain MCP, agent MCP, and scripts, for all users and destinations. It narrows the tools granted by roles and SAP authorization; it never adds permissions. Without settings, nothing is restricted.
+The hub applies a single start-time policy across agent tool execution and scripts, for all users and destinations. It narrows the tools granted by roles and SAP authorization; it never adds permissions. Without settings, nothing is restricted.
 
 | Environment variable | YAML key under `restrictions:` | Launch flag |
 |---|---|---|

@@ -137,7 +137,6 @@ jest.mock('../../srv/openai-handler', () => ({}));
 jest.mock('../../srv/rag-handler', () => ({
   registerRagRoutes: () => order.push('registerRagRoutes'),
 }));
-jest.mock('../../srv/mcp-manager', () => ({}));
 jest.mock('../../srv/lib/basic-to-bearer', () => ({
   createBasicToBearerMiddleware: () => () => {},
 }));
@@ -218,7 +217,7 @@ it('mounts the migration guard before every bootstrap route and middleware', asy
     if (!address || typeof address === 'string')
       throw new Error('Missing address');
     for (const route of [
-      '/mcp/stream/http',
+      '/mcp/agent/stream/http',
       '/V1/session',
       '/HEALTH',
       '/missing',
@@ -226,7 +225,7 @@ it('mounts the migration guard before every bootstrap route and middleware', asy
       expect(
         (
           await fetch(`http://127.0.0.1:${address.port}${route}`, {
-            method: 'POST',
+            method: 'GET',
           })
         ).status,
       ).toBe(503);

@@ -56,9 +56,7 @@ describe('resolveSystemType — the one precedence rule', () => {
     // Every header that used to suggest "cloud" — none of them is read.
     expect(
       resolveSystemType({
-        'x-sap-url': 'https://my.abap.example.hana.ondemand.com',
-        'x-sap-jwt-token': 'eyJ...',
-        'x-sap-auth-type': 'jwt',
+        'x-sap-destination': 'SAP_CLOUD',
         'x-sap-proxy-type': 'Internet',
       }),
     ).toBe('onprem');

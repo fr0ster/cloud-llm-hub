@@ -3,17 +3,6 @@ jest.mock('../../srv/lib/logging-config', () => ({
   applyLoggingConfig: jest.fn(),
 }));
 
-/**
- * Exactly one ICF logoff per request.
- *
- * A request's teardown runs from both the client's `close` listener and the
- * handler's `finally`, usually at the same time. Each read the server-issued
- * `SAP_SESSIONID` before the other had dropped it, so each sent a logoff — two
- * per request on a destination connection (measured on a local env
- * destination, ~100 ms each). `closeSession` is now single-flight, and the raw
- * route's `cleanup` runs its teardown once.
- */
-
 jest.mock('@sap-cloud-sdk/http-client', () => ({
   executeHttpRequest: jest.fn(),
 }));
@@ -40,10 +29,10 @@ jest.mock('../../srv/connections/destinationResolver', () => ({
 }));
 
 import { executeHttpRequest } from '@sap-cloud-sdk/http-client';
-import type { Request } from 'express';
 import { CloudSdkAbapConnection } from '../../srv/connections/CloudSdkAbapConnection';
+import { buildConnectionForDestination } from '../../srv/lib/background-connection';
 import { safeStop } from '../../srv/lib/request-connection';
-import { createMCPServerForRequest } from '../../srv/mcp-manager';
+import { releaseRequestConnection } from '../../srv/lib/session-connection';
 
 const mockExec = executeHttpRequest as jest.Mock;
 const logoffs = () =>
@@ -70,7 +59,7 @@ beforeEach(() => {
 
 it('CloudSdkAbapConnection: concurrent closeSession calls send one logoff', async () => {
   const c = new CloudSdkAbapConnection(
-    { url: 'https://example', authType: 'basic', client: '100' } as never,
+    { url: 'https://example', authType: 'basic', client: '100' },
     'DEST',
   );
   await c.connect();
@@ -81,17 +70,22 @@ it('CloudSdkAbapConnection: concurrent closeSession calls send one logoff', asyn
   expect(logoffs()).toBe(1);
 });
 
-it('raw route: close listener + finally teardown sends one logoff per request', async () => {
-  const r = await createMCPServerForRequest({
-    headers: {
-      'x-sap-destination': 'DEST',
-      'x-sap-login': 'developer',
-      'x-sap-password': 'secret',
+it('concurrent releases of an agent connection send one logoff', async () => {
+  const r = await buildConnectionForDestination(
+    {
+      headers: {
+        'x-sap-destination': 'DEST',
+        'x-sap-login': 'developer',
+        'x-sap-password': 'secret',
+      },
     },
-  } as unknown as Request);
+    'DEST',
+  );
   expect(r.connection).toBeInstanceOf(CloudSdkAbapConnection);
-  // What server.ts does: `res.on('close', cleanup)` and `finally { cleanup() }`.
-  await Promise.all([r.cleanup(), r.cleanup()]);
+  await Promise.all([
+    releaseRequestConnection(r.connection),
+    releaseRequestConnection(r.connection),
+  ]);
   expect(logoffs()).toBe(1);
 });
 
@@ -104,7 +98,7 @@ const get = (c: CloudSdkAbapConnection) =>
 
 it('a session reopened after a completed closeSession gets its own logoff', async () => {
   const c = new CloudSdkAbapConnection(
-    { url: 'https://example', authType: 'basic', client: '100' } as never,
+    { url: 'https://example', authType: 'basic', client: '100' },
     'DEST',
   );
   await c.connect();
@@ -120,33 +114,24 @@ it('a session reopened after a completed closeSession gets its own logoff', asyn
 describe('after the teardown (safeStop → close) nothing reopens a session', () => {
   const conn = () =>
     new CloudSdkAbapConnection(
-      { url: 'https://example', authType: 'basic', client: '100' } as never,
+      { url: 'https://example', authType: 'basic', client: '100' },
       'DEST',
     );
 
   it('an early client abort: the handler reaching SAP afterwards is refused, nothing is sent', async () => {
-    const r = await createMCPServerForRequest(
-      {
-        headers: {
-          'x-sap-destination': 'DEST',
-          'x-sap-login': 'developer',
-          'x-sap-password': 'secret',
-        },
-      } as unknown as Request,
-      { establish: false },
-    );
-    await r.cleanup(); // the client left before the handler reached SAP
+    const connection = conn();
+    await safeStop(connection);
     const sent = mockExec.mock.calls.length;
     await expect(
-      r.connection.makeAdtRequest({
+      connection.makeAdtRequest({
         url: '/sap/bc/adt/discovery',
         method: 'GET',
         timeout: 5000,
       }),
     ).rejects.toThrow(/is closed/);
-    await expect(r.connection.connect()).rejects.toThrow(/is closed/);
+    await expect(connection.connect()).rejects.toThrow(/is closed/);
     expect(mockExec.mock.calls.length).toBe(sent);
-    await r.cleanup();
+    await safeStop(connection);
     expect(logoffs()).toBe(0);
   });
 

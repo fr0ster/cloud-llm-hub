@@ -136,7 +136,7 @@ import { withToolResultCap } from './lib/tool-result-cap';
  * Architecture:
  * - SmartAgentBuilder wires together: LLM, MCP, RAG, resilience, metrics
  * - LLM: SAP AI Core via sap-ai-sdk provider
- * - MCP: Embedded EmbeddableMcpServer (in-process, no HTTP overhead)
+ * - MCP: Embedded HandlerExporter (in-process)
  * - RAG: VectorRag for tools; other local stores keep keyword fallback
  * - RAG query: the tools store translates a query to English first
  *   (ToolQueryAnalyzer on the classifier-model LLM); no query expander and
@@ -2019,7 +2019,7 @@ export function buildToolDocs(tools: ToolDocInput[]): {
  * It has no use for the low-level API: it duplicates the high-level tools at a
  * finer grain, and exposing both lets the agent pick a low-level step for a
  * "create" the high-level tool does whole. The agent uses the object-oriented
- * API. abapGit is registered on the raw MCP server for upstream admission.
+ * API.
  */
 export function corpusExporterConfig() {
   return {

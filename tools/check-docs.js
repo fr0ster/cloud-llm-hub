@@ -212,6 +212,10 @@ function knownEnvNames() {
 const RETIRED_ENV_MENTIONS = new Map([
   ['docs/architecture/ARCHITECTURE.md', { LLM_AGENT_SAP_RELEVANCE_SCORE: 1 }],
   [
+    'docs/superpowers/plans/2026-10-20-long-sessions.md',
+    { LLM_AGENT_PLAIN_MCP: 2 },
+  ],
+  [
     'docs/llm-agent/CONFIG_USAGE.md',
     {
       LLM_AGENT_SAP_RELEVANCE_SCORE: 2,
@@ -315,8 +319,8 @@ function serverRoutes() {
  *  1. An `/odata/v4/<service>` prefix must be a CDS `@path`. `/odata/v4/mcp/…`
  *     failed here: the service is annotated `mcp-proxy`.
  *  2. A near-miss on a registered route — same characters, different
- *     punctuation — is a typo, not an unlisted route. `/mcp/stream-http`
- *     collapses to the same letters as `/mcp/stream/http`.
+ *     punctuation — is a typo, not an unlisted route. `/mcp/agent/stream-http`
+ *     collapses to the same letters as `/mcp/agent/stream/http`.
  */
 function checkRoutes(file, lines, routes) {
   // Sub-projects under docs/examples serve their own CDS services.

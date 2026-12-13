@@ -3,6 +3,7 @@
 import {
   getRequestContext,
   type RequestContext,
+  requestContextFromHeaders,
   runWithRequestContext,
   type SystemContextResolver,
   type SystemContextRules,
@@ -41,7 +42,7 @@ export interface RequestSystem {
 }
 
 function pick(
-  headers: Record<string, unknown>,
+  headers: Record<string, string | string[] | undefined>,
   name: string,
 ): string | undefined {
   const raw = headers[name];
@@ -52,14 +53,16 @@ function pick(
 
 /** This request's values, from its headers; a missing one stays `undefined`. */
 export function resolveRequestSystem(
-  headers: Record<string, unknown>,
+  headers: Record<string, string | string[] | undefined>,
 ): RequestSystem {
   // SAP user IDs are stored UPPERCASE in the user master; login is
   // case-insensitive but the responsible-person lookup is NOT, so a lowercase
   // proxy login (e.g. "developer") is rejected as an invalid person. lib 16
   // passes the login through as it is, so both values are uppercased here —
   // both map to an SAP user-ID.
+  const { abapGitRemote } = requestContextFromHeaders(headers);
   return {
+    ...(abapGitRemote && { abapGitRemote }),
     responsible: pick(headers, 'x-sap-responsible')?.toUpperCase(),
     login: pick(headers, 'x-sap-login')?.toUpperCase(),
     masterSystem: pick(headers, 'x-sap-master-system')?.toUpperCase(),

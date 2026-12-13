@@ -54,7 +54,7 @@ it.each(['tunnel_timeout', 'no_scc_registration'])(
   async (status) => {
     const connection = createConnection({
       sapConfig: { url: 'http://sap', authType: 'basic' },
-      systemType: 'onprem',
+      destinationName: 'SAP_DEV',
     });
     connection.getBaseUrl = async () => 'http://sap';
     Object.assign(connection, { isConnected: () => true });
@@ -91,61 +91,6 @@ it('authentication_failed without an outage tag remains a credential error', () 
       'SAP',
     ),
   ).toBeUndefined();
-});
-
-it('a listed long read opens and closes a fresh session, leaving the main connection alone', async () => {
-  const { EmbeddableMcpServer } = await import('@mcp-abap-adt/lib/embeddable');
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-  const { InMemoryTransport } = await import(
-    '@modelcontextprotocol/sdk/inMemory.js'
-  );
-  const mainRequest = jest.fn();
-  const connect = jest.fn(async () => {});
-  const disconnect = jest.fn(async () => {});
-  const connection = createConnection({
-    sapConfig: { url: 'http://sap', authType: 'basic' },
-    systemType: 'onprem',
-  });
-  connection.makeAdtRequest = mainRequest;
-  const freshConnection = jest.fn(async () => {
-    const fresh = createConnection({
-      sapConfig: { url: 'http://sap', authType: 'basic' },
-      systemType: 'onprem',
-    });
-    fresh.connect = connect;
-    fresh.makeAdtRequest = async () => {
-      throw new Error('offline [tunnel_timeout]');
-    };
-    return Object.assign(fresh, { disconnect, isConnected: () => true });
-  });
-  const server = new EmbeddableMcpServer({
-    connection,
-    systemType: 'onprem',
-    handlersRegistry: rawHandlerRegistry(['readonly']),
-    freshConnection,
-    transportCloseEndsSession: false,
-  });
-  const client = new Client({ name: 'test', version: '1' });
-  const [clientTransport, serverTransport] =
-    InMemoryTransport.createLinkedPair();
-  try {
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
-    const result = await client.callTool({
-      name: 'GetTableContents',
-      arguments: { table_name: 'T000', max_rows: 100 },
-    });
-    expect(JSON.stringify(result)).not.toContain(
-      'fresh_connection_unavailable',
-    );
-    expect(freshConnection).toHaveBeenCalledTimes(1);
-    expect(connect).toHaveBeenCalledTimes(1);
-    expect(disconnect).toHaveBeenCalledTimes(1);
-    expect(mainRequest).not.toHaveBeenCalled();
-  } finally {
-    await client.close();
-    await server.dispose();
-  }
 });
 
 it.each(['client_threw', 'authentication_failed'])(

@@ -1,9 +1,4 @@
-import { EmbeddableMcpServer } from '@mcp-abap-adt/lib/embeddable';
 import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createConnection } from '../../srv/connections/connectionFactory';
-import { rawHandlerRegistry } from '../../srv/lib/raw-handler-registry';
 
 jest.mock('../../srv/env-setup', () => ({}));
 jest.mock('../../srv/connections/destinationResolver', () => ({
@@ -37,36 +32,6 @@ const writes = [
   'ActivateInclude',
 ];
 const map = buildToolExpositionMap();
-
-test.each(['onprem', 'cloud'] as const)(
-  'raw MCP lists include tools on %s according to system availability',
-  async (systemType) => {
-    const connection = createConnection({
-      sapConfig: { url: 'http://sap', authType: 'basic' },
-      systemType,
-    });
-    const server = new EmbeddableMcpServer({
-      connection,
-      systemType,
-      handlersRegistry: rawHandlerRegistry(['readonly', 'high']),
-    });
-    const client = new Client({ name: 'include-tools-test', version: '1' });
-    const [clientTransport, serverTransport] =
-      InMemoryTransport.createLinkedPair();
-    try {
-      await server.connect(serverTransport);
-      await client.connect(clientTransport);
-      const listed = (await client.listTools()).tools.map((tool) => tool.name);
-      expect(listed).toContain('GetMainPrograms');
-      for (const name of writes) {
-        expect(listed.includes(name)).toBe(systemType === 'onprem');
-      }
-    } finally {
-      await client.close();
-      await server.dispose();
-    }
-  },
-);
 
 test('include writes follow program tools in the executor catalogue and channel', async () => {
   const catalogue = destinationProfileToolCatalogue();

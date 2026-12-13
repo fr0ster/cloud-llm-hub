@@ -8,7 +8,7 @@ To test the LLM agent in `cloud-llm-hub`, you need:
    credentials from the service binding). An API key is needed only for an external
    provider
 2. **Running cloud-llm-hub** - CAP service must be running
-3. **SAP Configuration** - Either a destination or a direct SAP connection, passed via `x-sap-*` headers
+3. **SAP Configuration** - A named SAP destination selected through `X-SAP-Destination`
 
 **Important Architecture Note:**
 - The agent does **not** call the MCP proxy over HTTP. `agent-manager.ts` gives it an
@@ -306,12 +306,10 @@ Deployed, set both with `cf set-env` and restart — `mta.yaml` does not carry t
 
 ### A tool call fails with a connection error
 
-There is no MCP endpoint to check — the agent calls the ABAP handlers in-process.
-What can be missing is the **per-request connection**, so check:
-- the request carries `X-SAP-Destination` (or the direct-mode `x-sap-*` headers)
-- the destination exists and is reachable — `GET /odata/v4/mcp-proxy/ProbeDestination?destination=<name>`
-- the call goes through `/v1/*` or the agent MCP surface — the only paths that
-  establish a connection
+The agent calls the ABAP handlers in-process using the request’s SAP destination.
+Check the destination selected by the request or the configured default, then run
+`GET /odata/v4/mcp-proxy/ProbeDestination?destination=<name>` to verify reachability.
+SAP-backed chat and agent MCP calls establish the connection before dispatching tools.
 
 ### Error: "Connection failed" or "MCP server not ready"
 

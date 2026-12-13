@@ -189,7 +189,7 @@ destination's `sap-client` **or** the per-request `x-sap-client` header.
 was sent to SAP. Send `x-sap-login` (your own SAP user) or `x-sap-responsible`.
 
 - The responsible is `x-sap-responsible`, else the connected SAP user from systeminformation, else uppercased `x-sap-login` (including PP).
-- On a system declared `cloud` (raw MCP route), it is the user the system
+- On a system declared `cloud`, it is the user the system
   reports; the error then says the system could not be reached — retry later.
 - No POST and no LOCK were sent, so no object or lock was left behind.
 
@@ -346,18 +346,14 @@ curl -u username:password \
 - Check destination credentials in BTP Cockpit
 - Verify authentication type matches
 
-**4. There is no MCP session to reset.**
-
-The transport runs in stateless mode (`sessionIdGenerator: undefined`,
-`srv/mcp-manager.ts`) and a fresh server is built per request, so a plain call
-is already a clean one:
+**4. Check the agent MCP transport**
 
 ```bash
-curl -X POST \
-     -H "Authorization: Basic YWxpY2U6" \
-     -H "Content-Type: application/json" \
-     --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
-     http://localhost:4004/mcp/stream/http
+curl -X POST "$BASE_URL/mcp/agent/stream/http" \
+  -H "Authorization: Bearer $JWT" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
 ---
@@ -392,14 +388,10 @@ cf bind-service cloud-llm-hub-srv cloud-llm-hub-destination
 cf restage cloud-llm-hub-srv
 ```
 
-**3. Verify Destination Name:**
+**3. Verify the destination name**
 
-```bash
-# Use exact destination name (case-sensitive)
-curl -H "Authorization: Basic YWxpY2U6" \
-     -H "X-SAP-Destination: SAP_DEV_DEST" \  # Exact name
-     http://localhost:4004/mcp/stream/http
-```
+Check `list_destinations` and pass the exact name as the `execute_step`
+`destination` argument or the `X-SAP-Destination` header.
 
 ---
 
@@ -442,33 +434,13 @@ cf restage cloud-llm-hub-srv
 
 ## 📡 Stream-HTTP Issues
 
-### Problem: Stream-HTTP Session Issues
+### Problem: Context does not persist across steps
 
-**Symptoms:**
-
-- "Server already initialized" errors
-- Session not persisting
-- Requests failing after first call
-
-**Solutions:**
-
-**1. Do not send a session header.**
-
-The endpoint is stateless — it issues no `Mcp-Session-Id` and ignores one if
-sent. Each call is independent:
-
-```bash
-curl -X POST \
-     -H "Authorization: Basic YWxpY2U6" \
-     -H "Content-Type: application/json" \
-     --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
-     http://localhost:4004/mcp/stream/http
-```
-
-**2. Credential rotation needs no reset.**
-
-A new server instance is created per request from that request's own `x-sap-*`
-headers, so the next call already uses the new credentials.
+The MCP transport issues no `Mcp-Session-Id`. Call `session_open` and pass the
+returned hub session key through `x-clh-session` or the supported tool argument.
+Send the same SAP principal and client for each call. If the connection is renewed
+after credential rotation, use the session notice to detect that SAP-side locks
+or debugger state were lost.
 
 ---
 

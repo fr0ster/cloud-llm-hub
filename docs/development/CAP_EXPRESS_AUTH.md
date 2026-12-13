@@ -10,7 +10,7 @@ do **not** go through CAP's middleware chain automatically. This means:
 - JWT tokens are not validated
 - Role checks (`user.is('Role')`) don't work
 
-This affects all non-OData endpoints: `/mcp/stream/http`, `/v1/chat/completions`, etc.
+This affects all non-OData endpoints: `/mcp/agent/stream/http`, `/v1/chat/completions`, etc.
 
 **References:**
 - [CAP Middlewares API](https://cap.cloud.sap/docs/node.js/cds-serve#cds-middlewares)
@@ -35,7 +35,7 @@ cds.on('bootstrap', (app: Application) => {
     next();
   });
 
-  app.post('/mcp/stream/http', async (req, res) => {
+  app.post('/mcp/agent/stream/http', async (req, res) => {
     // cds.context.user is now available
     const user = cds.context.user;
     console.log(user.id);            // e.g. "alice" or "john@example.com"
@@ -107,7 +107,7 @@ converts this to a Bearer JWT before passing to CAP auth:
 
 ```bash
 # Service-to-service call with Basic auth (clientid:secret)
-curl -X POST https://<srv-url>/mcp/stream/http \
+curl -X POST https://<srv-url>/mcp/agent/stream/http \
   -u "sb-cloud-llm-hub-xxx!t123:client-secret-here" \
   -H "Content-Type: application/json" \
   -H "x-sap-destination: S4HANA_DEV" \
@@ -120,9 +120,9 @@ scope is granted by default.
 
 #### CDS Service Path Conflict
 
-Custom Express routes on `/mcp/stream/http` must not conflict with CDS service paths.
+Custom Express routes on `/mcp/agent/stream/http` must not conflict with CDS service paths.
 `McpProxyService` uses `@path: 'mcp-proxy'` (not `'mcp'`) to avoid intercepting
-requests to `/mcp/stream/http` through CAP's per-service auth middleware.
+requests to `/mcp/agent/stream/http` through CAP's per-service auth middleware.
 
 ## Previous Approach (Removed)
 
@@ -151,13 +151,11 @@ const userId = user?.id;
 
 ## Role Checking for MCP Tools
 
-MCP tool exposition is resolved based on user roles in `mcp-manager.ts`:
+`requireMcpRole` guards the MCP HTTP route. `agent-mcp.ts` uses `describeCaller` to resolve the authenticated caller’s ABAP tool permissions.
 
 ```typescript
 const user = cds.context?.user;
-const allMcpRoles = ['MCP_Reader', 'MCP_Developer'];
-const userRoles = allMcpRoles.filter(role => user?.is?.(role) ?? false);
-const exposition = resolveExposition(userRoles);
+const { exposition } = describeCaller(user);
 ```
 
 Roles are defined in `xs-security.json` as scopes and role templates.

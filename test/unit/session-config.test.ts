@@ -10,7 +10,6 @@ describe('loadSessionConfig', () => {
       store: 'none',
       storePath: '.data/sessions.db',
       plainApi: false,
-      plainMcp: false,
     });
   });
 
@@ -82,17 +81,11 @@ describe('loadSessionConfig', () => {
 
   it('plain switches', () => {
     expect(
-      loadSessionConfig(
-        { LLM_AGENT_PLAIN_API: 'true', LLM_AGENT_PLAIN_MCP: 'true' },
-        'vector',
-      ),
-    ).toMatchObject({ plainApi: true, plainMcp: true });
+      loadSessionConfig({ LLM_AGENT_PLAIN_API: 'true' }, 'vector'),
+    ).toMatchObject({ plainApi: true });
     expect(
-      loadSessionConfig(
-        { LLM_AGENT_PLAIN_API: '1', LLM_AGENT_PLAIN_MCP: 'TRUE' },
-        'vector',
-      ),
-    ).toMatchObject({ plainApi: false, plainMcp: false });
+      loadSessionConfig({ LLM_AGENT_PLAIN_API: '1' }, 'vector'),
+    ).toMatchObject({ plainApi: false });
   });
 });
 

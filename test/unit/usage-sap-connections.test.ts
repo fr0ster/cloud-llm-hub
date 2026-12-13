@@ -8,6 +8,10 @@ import { executeHttpRequest } from '@sap-cloud-sdk/http-client';
 import express from 'express';
 import ts from 'typescript';
 import { CloudSdkAbapConnection } from '../../srv/connections/CloudSdkAbapConnection';
+import {
+  freshConnectionOf,
+  registerFreshConnection,
+} from '../../srv/connections/fresh-connections';
 import { runActiveDestinationProbe } from '../../srv/lib/active-probe';
 import { buildConnectionForDestination } from '../../srv/lib/background-connection';
 import type { LongSession } from '../../srv/lib/long-session';
@@ -39,20 +43,7 @@ import {
   processConnectionOpened,
 } from '../../srv/lib/usage/process-resources';
 import { initUsage } from '../../srv/lib/usage/runtime';
-import { createMCPServerForRequest } from '../../srv/mcp-manager';
 
-// These requests name the SAP system by x-sap-url: the operator allows it.
-beforeAll(() => {
-  process.env.LLM_AGENT_DIRECT_SAP_CONNECTION = 'true';
-});
-afterAll(() => {
-  delete process.env.LLM_AGENT_DIRECT_SAP_CONNECTION;
-});
-
-type ServerOptions = ConstructorParameters<
-  typeof import('@mcp-abap-adt/lib/embeddable').EmbeddableMcpServer
->[0];
-const optionsSeen: ServerOptions[] = [];
 const connections: ReturnType<typeof makeConnection>[] = [];
 let failConnect = false;
 let failClose = false;
@@ -145,30 +136,16 @@ jest.mock('../../srv/connections/connectionFactory', (): object => ({
   } => {
     const connection = makeConnection();
     connections.push(connection);
+    registerFreshConnection(connection, makeConnection);
     return connection;
   },
 }));
-jest.mock('@mcp-abap-adt/lib/embeddable', (): object => ({
-  ...jest.requireActual<typeof import('@mcp-abap-adt/lib/embeddable')>(
-    '@mcp-abap-adt/lib/embeddable',
-  ),
-  EmbeddableMcpServer: class {
-    constructor(options: ServerOptions) {
-      optionsSeen.push(options);
-    }
-    async connect(): Promise<void> {}
-    async dispose(): Promise<void> {}
-    async terminalClose(): Promise<void> {}
-  },
-}));
 const headers = {
-  'x-sap-url': 'http://sap',
-  'x-sap-auth-type': 'basic',
+  'x-sap-destination': 'D',
   'x-sap-login': 'dev',
   'x-sap-password': 'secret',
 };
 beforeEach((): void => {
-  optionsSeen.length = 0;
   connections.length = 0;
   failConnect = false;
   failClose = false;
@@ -225,80 +202,39 @@ test.each(['on', 'off', 'disabled'])(
   },
 );
 
-test.each([false, true])(
-  'MCP server counts only its hub-owned identity until terminal teardown (close error=%s)',
-  async (error: boolean): Promise<void> => {
+test.each(['success', 'error', 'connect-error'] as const)(
+  'the connection meter excludes script-owned fresh operations on %s',
+  async (outcome) => {
     const runtime = await start();
+    const owner = await buildConnectionForDestination({ headers }, 'D');
     try {
-      const owner = await createMCPServerForRequest(express.request);
-      expect(processConnectionCount()).toBe(1);
-      try {
-        const factory = optionsSeen[0].freshConnection;
-        if (!factory) throw new Error('missing fresh factory');
-        const fresh = await factory();
-        await fresh.connect();
-        expect(processCounters().openSapConnections).toBe(1);
-        if ('disconnect' in fresh && typeof fresh.disconnect === 'function')
-          await fresh.disconnect();
-        expect(processCounters().openSapConnections).toBe(1);
-        failClose = error;
-      } finally {
-        await owner.cleanup();
-      }
-      expect(processConnectionCount()).toBe(0);
-      await owner.cleanup();
-    } finally {
-      await runtime?.close(1000);
-    }
-  },
-);
-
-test.each(['success', 'error', 'abort', 'connect-error'])(
-  'MCP request excludes library-owned fresh operations on %s',
-  async (outcome: string): Promise<void> => {
-    const runtime = await start();
-    const owner = await createMCPServerForRequest(express.request);
-    try {
-      jest
-        .spyOn(owner.transport, 'handleRequest')
-        .mockImplementation(async (): Promise<void> => {
-          const factory = optionsSeen[0].freshConnection;
-          if (!factory) throw new Error('missing fresh factory');
-          expect(processCounters().openSapConnections).toBe(1);
-          // Simulate the tool library owning acquisition and endConnection.
-          // Repeated operations must not accumulate in the HTTP owner's count.
-          for (let operation = 0; operation < 2; operation++) {
-            const fresh = await factory();
+      const open = freshConnectionOf(owner.connection);
+      if (!open) throw new Error('missing fresh connection factory');
+      for (let operation = 0; operation < 2; operation++) {
+        const fresh = open();
+        expect(fresh).not.toBe(owner.connection);
+        const run = async () => {
+          failConnect = outcome === 'connect-error';
+          try {
+            await fresh.connect();
             expect(processCounters().openSapConnections).toBe(1);
-            failConnect = outcome === 'connect-error';
-            try {
-              await fresh.connect();
-              expect(processCounters().openSapConnections).toBe(1);
-              if (outcome !== 'success') throw new Error(outcome);
-            } finally {
-              if (
-                'disconnect' in fresh &&
-                typeof fresh.disconnect === 'function'
-              )
-                await fresh.disconnect();
-              expect(processCounters().openSapConnections).toBe(1);
-            }
+            if (outcome === 'error') throw new Error('script failed');
+          } finally {
+            await safeStop(fresh);
           }
-        });
-      const handling = owner.handle(express.request, express.response, {});
-      if (outcome === 'success') await handling;
-      else
-        await expect(handling).rejects.toThrow(
-          outcome === 'connect-error' ? 'connect failed' : outcome,
-        );
-      expect(processCounters().openSapConnections).toBe(1);
-      await owner.cleanup();
-      expect(processConnectionCount()).toBe(0);
+        };
+        if (outcome === 'success') await run();
+        else
+          await expect(run()).rejects.toThrow(
+            outcome === 'error' ? 'script failed' : 'connect failed',
+          );
+        expect(processConnectionCount()).toBe(1);
+      }
     } finally {
-      await owner.cleanup();
+      await safeStop(owner.connection);
+      expect(processConnectionCount()).toBe(0);
       await runtime?.close(1000);
     }
-    expect(processConnectionCount()).toBe(0);
   },
 );
 
@@ -361,22 +297,6 @@ test.each([false, true])(
     }
   },
 );
-
-test('the per-request plain MCP instance keeps no state: runs live in the hub session', async (): Promise<void> => {
-  const runtime = await start();
-  try {
-    const owner = await createMCPServerForRequest(express.request);
-    try {
-      const options = optionsSeen[0];
-      expect(options.scriptRuns).toBeUndefined();
-      expect(options.scriptRunPrincipal).toBeUndefined();
-    } finally {
-      await owner.cleanup();
-    }
-  } finally {
-    await runtime?.close(1000);
-  }
-});
 
 test('failed acquisition registers nothing; throwing release unregisters', async (): Promise<void> => {
   const runtime = await start();
@@ -602,7 +522,7 @@ test('real SAP lifecycle connect -> closeSession -> connect still serves SAP cal
 });
 
 test.each(['off', 'disabled'])(
-  'all retained and MCP owners remain unregistered (%s)',
+  'all retained and agent owners remain unregistered (%s)',
   async (mode: string): Promise<void> => {
     const runtime = await start(
       mode === 'off' ? 'off' : 'on',
@@ -634,7 +554,7 @@ test.each(['off', 'disabled'])(
     });
     await factory.refresh({ headers }, 'D');
     const pool = new SessionConnectionPool(factory, 1);
-    const owner = await createMCPServerForRequest(express.request);
+    const owner = await buildConnectionForDestination({ headers }, 'D');
     const registry = new LongSessionRegistry(
       { ttlMs: 1000, maxSessions: 4, maxPerUser: 4, queueLength: 1 },
       {
@@ -646,7 +566,7 @@ test.each(['off', 'disabled'])(
     setLongSessionsForTest(registry);
     try {
       const lease = await pool.acquire();
-      const freshFactory = optionsSeen[0].freshConnection;
+      const freshFactory = freshConnectionOf(owner.connection);
       if (!freshFactory) throw new Error('missing fresh factory');
       const fresh = await freshFactory();
       const connect = fresh.connect;
@@ -672,7 +592,7 @@ test.each(['off', 'disabled'])(
       await lease.release(false);
       await registry.closeAll('shutdown');
     } finally {
-      await owner.cleanup();
+      await safeStop(owner.connection);
       await pool.closeAll();
       await registry.closeAll('shutdown');
       await runtime?.close(1000);
@@ -717,8 +637,6 @@ test('site audit pairs every owner registration with a release and preserves cha
   // Library-owned: freshConnection returns unconnected instances; the library
   // connects/ends them without a lifecycle hook observable by the hub.
   const excludedAcquisitions = [
-    'mcp-manager.ts:freshConnection',
-    'mcp-manager.ts:freshConnection',
     // The factory's registered fresh-connection opener (a script run's own
     // connection): unconnected, connected and ended by the library as above.
     'connections/connectionFactory.ts',
@@ -745,11 +663,6 @@ test('site audit pairs every owner registration with a release and preserves cha
     'lib/active-probe.ts',
     'lib/background-connection.ts',
     'lib/request-connection.ts',
-    'mcp-manager.ts',
-    'mcp-manager.ts',
-    // A hub session's connection to a system named by x-sap-url: opened as
-    // the per-request one, then held and released by session-connection.ts.
-    'mcp-manager.ts',
     ...excludedAcquisitions,
   ].sort();
   const auditAcquisitions = (sites: string[]): void => {
@@ -795,19 +708,6 @@ test('site audit pairs every owner registration with a release and preserves cha
       'processConnectionSource',
       'lib/session-connection-pool.ts',
       'this.#releaseSource',
-    ],
-    [
-      'mcp-manager.ts',
-      'processConnectionOpened',
-      'lib/request-connection.ts',
-      'processConnectionClosed',
-    ],
-    // The x-sap-url connection of a hub session (establishDirectConnection).
-    [
-      'mcp-manager.ts',
-      'processConnectionOpened',
-      'lib/request-connection.ts',
-      'processConnectionClosed',
     ],
   ];
   const registrations: string[] = [];

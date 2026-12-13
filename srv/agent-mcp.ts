@@ -61,7 +61,7 @@ import { timedUsageToWire, type WireAgentUsage } from './lib/usage-wire';
  *
  * The division of labour lives in `execute_step`'s description: the connecting
  * client is the planner/controller; the agent behind the tool is an
- * executor that can continue an explicitly opened session. The full ABAP tool set stays on `/mcp/stream/http`; this is an
+ * executor that can continue an explicitly opened session. This is an
  * additive, parallel surface.
  *
  * Auth is unchanged: SAP credentials arrive in `x-sap-login` / `x-sap-password`

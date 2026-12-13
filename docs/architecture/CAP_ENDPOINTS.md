@@ -5,7 +5,7 @@
 ⚠️ **IMPORTANT**: Authorization differs by surface. The OData endpoints of `McpProxyService` need an authenticated XSUAA user — there is no `@requires` annotation on the service in the CDS model, so no particular role is enforced there. The raw `/mcp/**` and `/v1/**` routes are different: `requireMcpRole` from `srv/lib/require-mcp-role.ts` rejects a token that carries none of **`MCP_Reader`, `MCP_Developer`** with 403. A valid JWT alone is not enough for those.
 
 > **Note**: The CDS service path was changed from `'mcp'` to `'mcp-proxy'` to avoid
-> conflicting with custom Express routes on `/mcp/stream/http`. See
+> conflicting with custom Express routes on `/mcp/agent/stream/http`. See
 > [CAP_EXPRESS_AUTH.md](../development/CAP_EXPRESS_AUTH.md#cds-service-path-conflict).
 
 ### Health
@@ -49,39 +49,20 @@
 
 - **Method**: POST
 - **URL**: `/odata/v4/mcp-proxy/InvokeTool`
-- **Status**: ⚠️ Deprecated - use `/mcp/stream/http` instead
+- **Status**: ⚠️ Deprecated - use `/mcp/agent/stream/http` instead
 
 ## Express Endpoints (Non-CAP)
 
 These endpoints are registered directly in Express and bypass CAP's OData layer.
 
-### Stream SSE (disabled)
+### Agent MCP (Streamable HTTP)
 
-- **Method**: GET, POST
-- **URL**: `/mcp/stream/sse`
-- **Status**: Not available in the current build (returns `404`)
-
-### Stream HTTP (StreamableHTTP)
-
-- **Method**: POST
-- **URL**: `/mcp/stream/http`
-- **Authorization**: ✅ Authenticated XSUAA user **with an MCP role** — `requireMcpRole` from `srv/lib/require-mcp-role.ts` returns 403 unless the token carries `MCP_Reader` or `MCP_Developer`
-- **Content-Type**: `application/json` — exactly **one** JSON-RPC message per request (`srv/server.ts` runs a single `JSON.parse` over the whole body)
-- **Accept**: `application/json, text/event-stream` — the response is SSE when the server streams progress
-- **Purpose**: MCP Streamable HTTP transport, **stateless** (`sessionIdGenerator: undefined`) — no `Mcp-Session-Id` is issued or expected
-- **Headers** (optional):
-  - `X-MCP-Timeout`: Request timeout in milliseconds (default: 10000ms in debug, 5000ms in production)
-  - `X-Request-Timeout`: Alternative header for timeout
-- **Example**:
-
-  ```bash
-  POST http://localhost:4004/mcp/stream/http
-  Authorization: Basic YWxpY2U6
-  Content-Type: application/json
-  X-MCP-Timeout: 60000
-
-  {"jsonrpc":"2.0","id":"1","method":"ping"}
-  ```
+`POST /mcp/agent/stream/http` accepts authenticated JSON-RPC requests.
+`requireMcpRole` requires `MCP_Reader` or `MCP_Developer`. Send
+`Content-Type: application/json` and `Accept: application/json, text/event-stream`.
+Use `tools/list` for discovery, `list_destinations` for SAP destinations,
+and `execute_step` for SAP work. The transport issues no `Mcp-Session-Id`.
+See [Agent MCP](API_REFERENCE.md#11-agent-mcp) for session and tool details.
 
 ## Important Rules for OData V4
 
@@ -193,12 +174,12 @@ Headers:
 ### Stream HTTP (MCP protocol)
 
 ```
-POST http://localhost:4004/mcp/stream/http
+POST http://localhost:4004/mcp/agent/stream/http
 
 Headers:
   Authorization: Basic YWxpY2U6
   Content-Type: application/json
-  X-MCP-Timeout: 60000
+  Accept: application/json, text/event-stream
 
 Body:
   {"jsonrpc":"2.0","id":"1","method":"ping"}
@@ -221,7 +202,7 @@ Body:
   npm test
   ```
 
-- YAML fields: `baseUrl`, `auth.header`, `sap.mode` (direct/destination), `sap.direct.*` or `sap.destination.*`, optional `timeoutMs`, `streamTimeoutMs`, `headers`.
+- YAML fields: `baseUrl`, `auth.header`, `sap.destination.*`, optional `timeoutMs`, `headers`.
 
 #### Manual Testing with curl
 
@@ -238,9 +219,9 @@ curl -H "Authorization: Basic YWxpY2U6" \
 curl -X POST \
   -H "Authorization: Basic YWxpY2U6" \
   -H "Content-Type: application/json" \
-  -H "X-MCP-Timeout: 60000" \
+  -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":"1","method":"ping"}' \
-  http://localhost:4004/mcp/stream/http
+  http://localhost:4004/mcp/agent/stream/http
 ```
 
 ## Troubleshooting
@@ -259,7 +240,7 @@ curl -X POST \
 ### Error: "Function not found" or 404
 
 - CAP functions require `()` at the end: `/odata/v4/mcp-proxy/Health()` not `/odata/v4/mcp-proxy/Health`
-- Express endpoints don't use `/odata/v4/` prefix: `/mcp/stream/http` not `/odata/v4/mcp-proxy/stream/http`
+- Express endpoints don't use `/odata/v4/` prefix: `/mcp/agent/stream/http` not `/odata/v4/mcp-proxy/stream/http`
 
 ### Error: "Malformed parameters"
 
@@ -281,9 +262,9 @@ curl -X POST \
 
 ### Express Endpoints
 
-- Direct Express routes: `/mcp/stream/http`
+- Direct Express routes: `/mcp/agent/stream/http`
 - No OData prefix required
-- Used for streaming protocols (NDJSON)
+- Carries agent MCP JSON-RPC requests
 
 ## Service-to-Service Authentication (consumer xsuaa tiers)
 

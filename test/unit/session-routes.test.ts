@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 const handlers: Record<string, (...args: unknown[]) => unknown> = {};
-const user = { id: 'alice' };
+const user = { id: 'alice', toolRole: true };
 const mockAgentCollections = new Map<string, CollectionMeta>();
 mockAgentCollections.set('agents', {
   id: 'agents',
@@ -38,7 +38,7 @@ jest.mock(
             user: {
               id: user.id,
               is: (role: string) =>
-                role !== 'system-user' && role !== 'anonymous',
+                user.toolRole && role !== 'system-user' && role !== 'anonymous',
             },
           };
         },
@@ -48,6 +48,12 @@ jest.mock(
   },
   { virtual: true },
 );
+jest.mock('../../srv/lib/btp-destinations', () => ({
+  ...jest.requireActual<typeof import('../../srv/lib/btp-destinations')>(
+    '../../srv/lib/btp-destinations',
+  ),
+  getAvailableDestinations: async () => [],
+}));
 jest.mock('../../srv/env-setup', () => ({}));
 jest.mock('../../srv/agent-config', () => ({
   ...jest.requireActual('../../srv/agent-config'),
@@ -73,7 +79,6 @@ jest.mock('../../srv/agent-manager', () => ({
   collectionsRestoreStatus: () => ({ state: 'off' }),
 }));
 jest.mock('../../srv/agent-mcp', () => ({}));
-jest.mock('../../srv/mcp-manager', () => ({}));
 jest.mock('../../srv/rag-handler', () => ({ registerRagRoutes: () => {} }));
 /** The chat handlers themselves are not under test: they say they were reached. */
 jest.mock('../../srv/openai-handler', () => ({
@@ -139,9 +144,9 @@ afterAll(async () => {
 
 afterEach(async () => {
   delete process.env.LLM_AGENT_PLAIN_API;
-  delete process.env.LLM_AGENT_PLAIN_MCP;
   clearSessionConfig();
   user.id = 'alice';
+  user.toolRole = true;
   await longSessions().closeAll('explicit');
 });
 
@@ -448,6 +453,7 @@ test('user MCP delivers and resumes calls over SSE, isolates results and release
         (await bridgeRequest(session.key, 'POST', path, reply)).status,
       ).toBe(404);
       user.id = 'alice';
+      user.toolRole = true;
       expect(
         (
           await bridgeRequest(session.key, 'POST', path, {
@@ -777,7 +783,6 @@ function chat(headers: Record<string, string> = {}, path = 'chat/completions') {
 
 test('bootstrap allows catalogue recovery while other routes wait for tool search readiness', async () => {
   process.env.LLM_AGENT_PLAIN_API = 'true';
-  process.env.LLM_AGENT_PLAIN_MCP = 'true';
   const session = await openMcpSession();
   let failed = true;
   const failure = {
@@ -842,11 +847,9 @@ test('bootstrap allows catalogue recovery while other routes wait for tool searc
       '/v1/ping',
       '/v1/destinations/resolve',
       '/v1/destinations/mappings',
-      '/mcp/stream/http',
       '/mcp/agent/stream/http',
-      '/mcp/stream/sse',
       '/V1/SESSION/',
-      '/MCP/STREAM/HTTP',
+      '/MCP/AGENT/STREAM/HTTP',
       '/health/extra',
       '/chat/webapp/api/sessions',
       '/odata/v4/api',
@@ -989,6 +992,7 @@ describe('closing', () => {
       ).status,
     ).toBe(404);
     user.id = 'alice';
+    user.toolRole = true;
     // The test config uses the default coordinator, so an owned key reaches 409.
     expect(
       (
@@ -1098,17 +1102,46 @@ describe('plain mode', () => {
     });
   });
 
-  it('/mcp/stream/http default → 404 PLAIN_MCP_DISABLED', async () => {
-    const res = await fetch(`${base}/mcp/stream/http`, {
+  it('rejects callers without a tool role before creating the agent MCP server', async () => {
+    user.toolRole = false;
+    const res = await fetch(`${base}/mcp/agent/stream/http`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
     });
-    expect(res.status).toBe(404);
-    const body = await res.json();
-    expect(body).toMatchObject({ error: 'PLAIN_MCP_DISABLED' });
-    expect(JSON.stringify(body)).toContain('/mcp/agent/stream/http');
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: 'Forbidden' });
   });
+
+  it('refuses an SAP-backed call with only an SAP URL header', async () => {
+    const res = await fetch(`${base}/mcp/agent/stream/http`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-sap-url': 'https://sap.example.invalid',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'execute_step', arguments: { task: 'Read a class' } },
+      }),
+    });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({
+      jsonrpc: '2.0',
+      id: 1,
+      error: { code: -32001, data: { reason: 'no_destinations' } },
+    });
+  });
+
+  it.each(['GET', 'POST'])(
+    'the removed MCP route returns 404 on %s',
+    async (method) => {
+      const res = await fetch(`${base}/mcp/stream/http`, { method });
+      expect(res.status).toBe(404);
+    },
+  );
 
   it('the CORS preflight lets the session header through', async () => {
     const res = await fetch(`${base}/v1/chat/completions`, {
