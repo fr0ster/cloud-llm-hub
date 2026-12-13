@@ -199,6 +199,8 @@ test('hard planner retains library turn tools and hub control tools, hub prompt,
     expect(result.ok && result.value.content).toBe('first');
     expect(first.tools.flat().sort()).toEqual(
       [
+        'ReadResource',
+        'ListResources',
         'rag_persist',
         'collections_list',
         'collection_records',
@@ -900,7 +902,7 @@ test('every profile role appends plugin base skills after its prompt and exclude
 });
 
 test.each(['direct', 'rag', 'auto'])(
-  'planner offers role-scoped %s docs and retains control tools',
+  'coordinator excludes %s docs and retains control and resource tools',
   async (mode) => {
     const docs = new ExternalMcp(
       parseExternalMcp({
@@ -948,8 +950,12 @@ test.each(['direct', 'rag', 'auto'])(
         caller: taskCaller,
         sessionId: taskCaller.sessionId,
       });
-      expect(model.tools[0]).toContain('cds');
-      expect(model.tools[0].includes('ui')).toBe(mode === 'direct');
+      expect(model.tools[0]).not.toContain('cds');
+      expect(model.tools[0]).not.toContain('ui');
+      expect(model.tools[0]).toEqual(
+        expect.arrayContaining(['ReadResource', 'ListResources']),
+      );
+      expect(docsMcp().clients).not.toHaveBeenCalled();
       expect(model.tools[0]).toContain('delegate_task');
       expect(model.tools[0]).toContain('search_knowledge');
     } finally {
@@ -999,7 +1005,7 @@ test('llm-agent 33 builds destination, workers, planner, author and session agen
   try {
     expect(slots.mock.calls.length).toBeGreaterThanOrEqual(7);
     for (const [clients] of slots.mock.calls) expect(clients).toHaveLength(1);
-    for (const [clients] of slots.mock.calls.slice(0, 4)) {
+    for (const [clients] of slots.mock.calls.slice(0, 2)) {
       const listed = await clients[0].listTools();
       expect(listed.ok && listed.value.map((tool) => tool.name)).toEqual(
         expect.arrayContaining(['DOCS_A__search', 'DOCS_B__search']),
@@ -1008,6 +1014,12 @@ test('llm-agent 33 builds destination, workers, planner, author and session agen
         const result = await clients[0].callTool(`${name}__search`, {});
         expect(result.ok && result.value.content).toBe(name);
       }
+    }
+    for (const [clients] of slots.mock.calls.slice(2, 4)) {
+      const listed = await clients[0].listTools();
+      expect(listed.ok && listed.value.map((tool) => tool.name)).not.toEqual(
+        expect.arrayContaining(['DOCS_A__search', 'DOCS_B__search']),
+      );
     }
   } finally {
     releasePlannerAgent(planner);

@@ -34,10 +34,6 @@ jest.mock('../../srv/agent-manager', () => ({
   createAgentProfileSource: () => ({
     list: async () => ({ ok: true, value: [] }),
   }),
-  runWithCallerExposition: (
-    _levels: string[] | undefined,
-    run: () => Promise<object>,
-  ) => run(),
 }));
 jest.mock('../../srv/lib/dialogue-sessions', () => ({
   ...jest.requireActual('../../srv/lib/dialogue-sessions'),
@@ -45,10 +41,12 @@ jest.mock('../../srv/lib/dialogue-sessions', () => ({
     _req: object,
     _userId: string,
     _key: string,
-    _destination: string,
+    destination: string,
     caller: NonNullable<CallOptions['caller']>,
   ) => ({
     caller,
+    destination,
+    factory: { systemType: () => 'onprem' },
     session: {
       callTool: async (_name: string, _args: object, options: CallOptions) => {
         require('./helpers/channel-harness').harness.seenOptions.push(options);

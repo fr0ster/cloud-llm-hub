@@ -656,3 +656,28 @@ test.each(['returned', 'tool-error', 'thrown'] as const)(
     }
   },
 );
+
+test('disabling the planner role retains executor aliases without discovering planner-only destinations', async () => {
+  const connect = jest.fn(async () => adapter);
+  const external = new ExternalMcp(
+    parseExternalMcp({
+      LLM_AGENT_PLANNER_MCP: 'planner-only,executor-docs',
+      LLM_AGENT_EXECUTOR_MCP: 'executor-docs',
+    }),
+    () => [],
+    connect,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    ['planner'],
+  );
+  expect(await external.clients('planner')).toEqual([]);
+  expect(connect).not.toHaveBeenCalled();
+  await external.clients('executor');
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(connect).toHaveBeenCalledWith('executor-docs');
+  expect(external.toolNames('executor')).toEqual(['executor-docs__search']);
+  expect(external.toolNames('planner')).toEqual([]);
+  expect(external.catalogue('planner')).toEqual([]);
+});

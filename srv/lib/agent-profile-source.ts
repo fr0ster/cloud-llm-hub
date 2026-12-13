@@ -15,6 +15,7 @@ import {
   validateAgentProfileRecord,
   workerProfile,
 } from './agent-profile-records';
+import { normalizeStoredAgentProfiles } from './agent-profile-seeds';
 import {
   effectiveProfileTools,
   type RegisteredProfileTool,
@@ -117,7 +118,9 @@ export class AgentProfileSource implements IAgentProfileSource {
         throw new ProfileFailure('invalid');
       identities.add(key);
     }
-    const documents = structuredClone(collection.documents);
+    const documents = await normalizeStoredAgentProfiles(
+      structuredClone(collection.documents),
+    );
     for (const document of documents)
       this.sourceClasses.set(
         document,
@@ -266,6 +269,19 @@ export class AgentProfileSource implements IAgentProfileSource {
       ok: true,
       value: { profile: profile.value, workerBase: prompts.value.workerBase },
     };
+  }
+
+  planAuthorPolicy(mode: 'create' | 'revise', options?: CallOptions) {
+    return this.run(async (call) => {
+      const record = this.record(
+        await this.read(call, options),
+        `planner-${mode}`,
+        'planner-author',
+      );
+      if (record.metadata.kind !== 'planner-author')
+        throw new ProfileFailure('invalid');
+      return record.metadata.tools;
+    }, options);
   }
 
   getPrompts(

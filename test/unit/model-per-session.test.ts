@@ -201,10 +201,13 @@ test.each(['smart', 'hard', 'pass'] as const)(
     });
     expect(mockOfferedTools).toHaveLength(1);
     expect(mockOfferedTools[0].sort()).toEqual(
-      buildRagToolSchemas(false)
-        .map(({ function: tool }) => tool.name)
-        .filter((name) => ragToolEffect(name) === 'read')
-        .sort(),
+      [
+        ...buildRagToolSchemas(false)
+          .map(({ function: tool }) => tool.name)
+          .filter((name) => ragToolEffect(name) === 'read'),
+        'ReadResource',
+        'ListResources',
+      ].sort(),
     );
   },
 );

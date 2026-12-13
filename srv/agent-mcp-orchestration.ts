@@ -21,12 +21,10 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import cds from '@sap/cds';
 import type { Request } from 'express';
 import { z } from 'zod';
-import {
-  createAgentProfileSource,
-  runWithCallerExposition,
-} from './agent-manager';
+import { createAgentProfileSource } from './agent-manager';
 import type { StepCaller } from './agent-mcp';
 import { mcpRunError, mcpUsageResult, ragTextResult } from './agent-mcp-rag';
+import { runWithCallerExposition } from './lib/caller-exposition';
 import {
   type DialogueHandle,
   headlessDialogueFor,
@@ -163,86 +161,87 @@ export async function executeOrchestrationTool(
       });
       return runWithSessionId(
         sessionId,
-        () =>
-          runWithCallerExposition(caller.exposition, async () => {
-            const handle = await headlessDialogueFor(
-              req,
-              caller.userId,
-              s.key,
-              destination,
-              boundCaller.value,
+        async () => {
+          const handle = await headlessDialogueFor(
+            req,
+            caller.userId,
+            s.key,
+            destination,
+            boundCaller.value,
+          );
+          dialogue = handle;
+          const options = {
+            signal,
+            usage: recorder,
+            trace,
+            ...callOptionsFor(handle.caller),
+          };
+          const started = Date.now();
+          const spend = captureTokenUsage();
+          const result = await spend.run(() =>
+            runWithCallerExposition(
+              caller.exposition,
+              () =>
+                handle.session.callTool(
+                  name,
+                  name === 'plan_revise'
+                    ? Object.fromEntries(
+                        Object.entries(input).filter(([key]) => key !== 'plan'),
+                      )
+                    : input,
+                  options,
+                ),
+              handle.factory.systemType(handle.destination),
+            ),
+          );
+          const usage = timedUsageToWire(spend.usage(), Date.now() - started);
+          if (!result.ok) {
+            const unanswered = hasUnansweredSapWrite(
+              handle.toolJournal().values(),
             );
-            dialogue = handle;
-            const options = {
-              signal,
-              usage: recorder,
-              trace,
-              ...callOptionsFor(handle.caller),
+            const failure = clientRunFailure(result.error, unanswered);
+            if (failure)
+              return mcpRunError(result.error, failure, usage, {
+                ...trace,
+              });
+            return mcpUsageResult(result.error.message, usage, true);
+          }
+          const content = toolText(result.value);
+          if (result.value.isError) return mcpUsageResult(content, usage, true);
+          if (name === 'list_tasks') {
+            const tasks = new Map(
+              handle.session.snapshot().tasks.map((task) => [task.id, task]),
+            );
+            const list = z
+              .array(z.object({ id: z.string() }).catchall(z.json()))
+              .parse(JSON.parse(content))
+              .map((item) => ({ ...item, ...taskUsage(tasks.get(item.id)) }));
+            return {
+              ...ragTextResult(JSON.stringify(list)),
+              structuredContent: { tasks: list },
             };
-            const started = Date.now();
-            const spend = captureTokenUsage();
-            const result = await spend.run(() =>
-              handle.session.callTool(
-                name,
-                name === 'plan_revise'
-                  ? Object.fromEntries(
-                      Object.entries(input).filter(([key]) => key !== 'plan'),
-                    )
-                  : input,
-                options,
-              ),
-            );
-            const usage = timedUsageToWire(spend.usage(), Date.now() - started);
-            if (!result.ok) {
-              const unanswered = hasUnansweredSapWrite(
-                handle.toolJournal().values(),
-              );
-              const failure = clientRunFailure(result.error, unanswered);
-              if (failure)
-                return mcpRunError(result.error, failure, usage, {
-                  ...trace,
-                });
-              return mcpUsageResult(result.error.message, usage, true);
-            }
-            const content = toolText(result.value);
-            if (result.value.isError)
-              return mcpUsageResult(content, usage, true);
-            if (name === 'list_tasks') {
-              const tasks = new Map(
-                handle.session.snapshot().tasks.map((task) => [task.id, task]),
-              );
-              const list = z
-                .array(z.object({ id: z.string() }).catchall(z.json()))
-                .parse(JSON.parse(content))
-                .map((item) => ({ ...item, ...taskUsage(tasks.get(item.id)) }));
-              return {
-                ...ragTextResult(JSON.stringify(list)),
-                structuredContent: { tasks: list },
-              };
-            }
-            if (name === 'get_task' || name === 'delegate_task' || usage) {
-              const payload = z
-                .record(z.string(), z.json())
-                .parse(JSON.parse(content));
-              const id = name === 'get_task' ? input.task_id : payload.task_id;
-              const task =
-                typeof id === 'string'
-                  ? handle.session
-                      .snapshot()
-                      .tasks.find((task) => task.id === id)
-                  : undefined;
-              const report = {
-                ...payload,
-                ...taskUsage(task),
-                ...(usage ? { usage } : {}),
-              };
-              return {
-                ...ragTextResult(JSON.stringify(report)),
-                structuredContent: { result: content, ...report },
-              };
-            }
-            return ragTextResult(content);
-          }),
+          }
+          if (name === 'get_task' || name === 'delegate_task' || usage) {
+            const payload = z
+              .record(z.string(), z.json())
+              .parse(JSON.parse(content));
+            const id = name === 'get_task' ? input.task_id : payload.task_id;
+            const task =
+              typeof id === 'string'
+                ? handle.session.snapshot().tasks.find((task) => task.id === id)
+                : undefined;
+            const report = {
+              ...payload,
+              ...taskUsage(task),
+              ...(usage ? { usage } : {}),
+            };
+            return {
+              ...ragTextResult(JSON.stringify(report)),
+              structuredContent: { result: content, ...report },
+            };
+          }
+          return ragTextResult(content);
+        },
         undefined,
         caller.userId,
         {

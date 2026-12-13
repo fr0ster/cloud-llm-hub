@@ -47,12 +47,13 @@ async function write(
 }
 
 describe('HubResourceStore', () => {
-  it('offers three scopes and defaults each kind to its scope', async () => {
+  it('offers three writable scopes and one read-only scope and defaults each kind to its scope', async () => {
     const { store, keys } = fixture();
     expect(store.scopes.map(({ name, kinds }) => ({ name, kinds }))).toEqual([
       { name: 'session', kinds: ['transfer'] },
       { name: 'user', kinds: ['script', 'checkpoint'] },
       { name: 'global', kinds: ['script'] },
+      { name: 'tools', kinds: [] },
     ]);
     const first = begin(keys, 'alice');
     const inputs: ResourceInput[] = [
@@ -263,7 +264,7 @@ describe('HubResourceStore', () => {
   it('does not create persistence for metadata probes or session-only operations without identity', async () => {
     const { store, keys, create } = fixture();
     const key = keys.begin();
-    expect(store.scopes).toHaveLength(3);
+    expect(store.scopes).toHaveLength(4);
     const ref = await write(store, key, { kind: 'transfer', text: 'x' });
     expect(await store.read(key, ref.uri)).toBeDefined();
     expect(await store.list(key)).toEqual([ref]);

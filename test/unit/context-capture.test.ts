@@ -32,7 +32,13 @@ const messages: Message[] = [
 const tools = [
   { name: 'RuntimeListFeeds', description: secret, inputSchema: {} },
 ];
-const usage = { promptTokens: 123, completionTokens: 45, totalTokens: 168 };
+const usage = {
+  promptTokens: 123,
+  completionTokens: 45,
+  totalTokens: 168,
+  cachedInputTokens: 4,
+  cacheCreationInputTokens: 2,
+};
 const llm: ILlm = {
   model: 'model-id',
   chat: jest.fn(async () => ({
@@ -88,6 +94,8 @@ test('stats include only identifiers and numbers, preserving the call', async ()
     toolDefinitionCharacters: JSON.stringify(tools[0]).length,
     inputTokens: 123,
     outputTokens: 45,
+    cachedTokens: 4,
+    cacheCreationTokens: 2,
   });
   expect(stats.roles.assistant.characters).toBe(
     JSON.stringify(messages[2].tool_calls?.[0]).length,
@@ -110,9 +118,62 @@ test('streaming logs once after completion with reported usage', async () => {
     component: 'other',
     inputTokens: 123,
     outputTokens: 45,
+    cachedTokens: 4,
+    cacheCreationTokens: 2,
   });
   expect(JSON.stringify(info.mock.calls)).not.toContain(secret);
 });
+
+test.each([false, true])(
+  'stats sum streamed deltas with trailing zero usage: %s',
+  async (trailingZero) => {
+    const streaming: ILlm = {
+      ...llm,
+      async *streamChat() {
+        yield {
+          ok: true,
+          value: {
+            content: '',
+            usage: {
+              promptTokens: 17,
+              completionTokens: 1,
+              totalTokens: 18,
+              cachedInputTokens: 4,
+              cacheCreationInputTokens: 2,
+            },
+          },
+        };
+        yield {
+          ok: true,
+          value: {
+            content: secret,
+            usage: { promptTokens: 0, completionTokens: 8, totalTokens: 8 },
+          },
+        };
+        if (trailingZero)
+          yield {
+            ok: true,
+            value: {
+              content: '',
+              usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            },
+          };
+        yield { ok: true, value: { content: '', finishReason: 'stop' } };
+      },
+    };
+    for await (const _chunk of captureLlm(streaming).streamChat(messages)) {
+      expect(info).not.toHaveBeenCalled();
+    }
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(info.mock.calls[0][0])).toMatchObject({
+      inputTokens: 17,
+      outputTokens: 9,
+      cachedTokens: 4,
+      cacheCreationTokens: 2,
+    });
+    expect(JSON.stringify(info.mock.calls)).not.toContain(secret);
+  },
+);
 
 test('failed calls log once without leaking the error or estimating usage', async () => {
   const failing = {

@@ -44,6 +44,7 @@ describe('agent config: settings read at the point of use before', () => {
     beforeEach(() => {
       process.env = { ...saved };
       for (const k of [
+        'LLM_AGENT_TOOL_CATALOGUE',
         'LLM_AGENT_TEMPERATURE',
         'SAP_CORE_AI_TEMPERATURE',
         'LLM_AGENT_MAX_TOKENS',
@@ -60,6 +61,26 @@ describe('agent config: settings read at the point of use before', () => {
         delete process.env[k];
       process.env.LLM_AGENT_MODEL = 'main-model';
       clearAgentConfig();
+    });
+    it('loads the tool catalogue mode from file, environment and launch flags', () => {
+      const prior = cds.env.agent;
+      try {
+        cds.env.agent = {};
+        expect(loadAgentConfig([]).toolCatalogue).toBe('split');
+        cds.env.agent = { toolCatalogue: 'single' };
+        expect(loadAgentConfig([]).toolCatalogue).toBe('single');
+        process.env.LLM_AGENT_TOOL_CATALOGUE = 'off';
+        expect(loadAgentConfig([]).toolCatalogue).toBe('off');
+        expect(loadAgentConfig(['--tool-catalogue=split']).toolCatalogue).toBe(
+          'split',
+        );
+        expect(
+          loadAgentConfig(['--tool-catalogue', 'single']).toolCatalogue,
+        ).toBe('single');
+        expect(() => loadAgentConfig(['--tool-catalogue=invalid'])).toThrow();
+      } finally {
+        cds.env.agent = prior;
+      }
     });
     it('rejects catalog mode with an unsupported provider before server startup', () => {
       process.env.LLM_AGENT_PROVIDER = 'openai';

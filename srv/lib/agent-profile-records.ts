@@ -69,6 +69,7 @@ export const profileFrontmatter = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('planner-author'),
       name: z.enum(['planner-create', 'planner-revise']),
+      tools: profileToolPolicy,
       enabled,
       trust,
     })

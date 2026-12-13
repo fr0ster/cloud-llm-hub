@@ -20,6 +20,7 @@ import type { AgentConfig } from '../../srv/agent-config';
 import * as agentConfig from '../../srv/agent-config';
 import {
   buildAgentForDestination,
+  buildLlmOnlyAgent,
   buildPlannerAgent,
   ExpositionFilteringRag,
   getCollectionRegistry,
@@ -27,10 +28,17 @@ import {
   initProviders,
   releasePlannerAgent,
 } from '../../srv/agent-manager';
+import { loadAgentProfileSeeds } from '../../srv/lib/agent-profile-seeds';
 import { AgentToolPermissions } from '../../srv/lib/agent-profile-tools';
+import { resolveExposition } from '../../srv/lib/exposition';
 import { makeHubLlm } from '../../srv/lib/llm-factory';
 import { longSessions } from '../../srv/lib/long-session';
 import { startProviders } from '../../srv/lib/providers';
+import {
+  HubSessionKeys,
+  runAsResourceCaller,
+} from '../../srv/lib/resource-identity';
+import { hubScriptRunOwner } from '../../srv/lib/script-runs';
 import { WaitIfShortEnough } from '../../srv/lib/throttle-strategy';
 import {
   UserMcpBridge,
@@ -125,6 +133,21 @@ beforeAll(async () => {
   jest.mocked(makeHubLlm).mockResolvedValue(model);
   initProviders(await startProviders(config));
   await bindTestCaller(taskCaller);
+  const seeds = await loadAgentProfileSeeds();
+  jest.spyOn(getCollectionRegistry(), 'readAgentCollection').mockResolvedValue({
+    meta: {
+      id: 'agents',
+      logicalId: 'agents',
+      displayName: 'Agents',
+      description: '',
+      scope: 'global',
+      collectionKind: 'agents',
+      documentCount: seeds.length,
+      sourceCount: 0,
+      createdAt: '',
+    },
+    documents: seeds.map((seed) => ({ ...seed, createdAt: '' })),
+  });
 });
 
 test('the coordinator and plan author have no user MCP catalogue grants, tools or dispatch path', async () => {
@@ -230,7 +253,7 @@ test('the coordinator and plan author have no user MCP catalogue grants, tools o
   }
 });
 
-test('destination author offers exactly four canonical read tools and inherits caller ceilings', async () => {
+test('destination author offers exactly six canonical read tools and inherits caller ceilings', async () => {
   const client = new MCPClientWrapper({
     transport: 'embedded',
     listToolsHandler: async () => [],
@@ -314,7 +337,9 @@ test('destination author offers exactly four canonical read tools and inherits c
     undefined,
     'alice',
   );
-  expect(offered.at(-1)?.sort()).toEqual([...readTools].sort());
+  expect(offered.at(-1)?.sort()).toEqual(
+    [...readTools, 'ReadResource', 'ListResources'].sort(),
+  );
 
   const restricted = await runWithSessionId(
     'author-session',
@@ -486,3 +511,65 @@ test.each([
     }
   },
 );
+
+test('the LLM-only builder reads the live executor catalogue from the hub store', async () => {
+  const slots = jest.spyOn(SmartAgentBuilder.prototype, 'withMcpClients');
+  const handle = await buildLlmOnlyAgent(config, 'waiting');
+  try {
+    const client = slots.mock.calls.at(-1)?.[0][0];
+    if (!client) throw new Error('Missing LLM-only read client');
+    await runWithSessionId(
+      'catalogue-session',
+      async () => {
+        const listed = await client.listTools();
+        expect(listed.ok && listed.value.map(({ name }) => name)).toEqual(
+          expect.arrayContaining(['ReadResource', 'ListResources']),
+        );
+        const result = await client.callTool('ReadResource', {
+          uri: 'mcp-abap://tools/read',
+        });
+        expect(result).toMatchObject({
+          ok: true,
+          value: { content: expect.stringContaining('rag_read') },
+        });
+        expect(result.ok && result.value.content).not.toContain('GetClass');
+      },
+      undefined,
+      'alice',
+    );
+  } finally {
+    slots.mockRestore();
+    await handle.close();
+  }
+});
+
+test('an identified library key resolves the executor catalogue outside its request scope', async () => {
+  const store = hubScriptRunOwner()?.resources;
+  if (!store) throw new Error('Missing hub resource store');
+  const keys = new HubSessionKeys({ stores: [store] });
+  const key = runAsResourceCaller(
+    {
+      userId: 'alice',
+      sessionId: 'catalogue-key',
+      admin: false,
+      exposition: resolveExposition(['MCP_Reader']),
+      channel: 'mcp-agent',
+      systemType: 'onprem',
+    },
+    () => keys.begin(),
+  );
+  try {
+    const record = await store.read(key, 'mcp-abap://tools/read');
+    expect(record?.text).toContain('GetInclude');
+    expect(await store.list(key)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ uri: 'mcp-abap://tools/search' }),
+      ]),
+    );
+    expect(
+      (await store.read(key, 'mcp-abap://tools/change'))?.text,
+    ).not.toMatch(/^CreateClass /m);
+  } finally {
+    await keys.retire(key)?.end(async () => {});
+  }
+});

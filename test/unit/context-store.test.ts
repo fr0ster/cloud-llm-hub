@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { ILlm, Message } from '@mcp-abap-adt/llm-agent';
+import type { ILlm, LlmUsage, Message } from '@mcp-abap-adt/llm-agent';
 import cds from '@sap/cds';
 import {
   captureLlm,
@@ -15,6 +15,7 @@ import {
   redactContext,
   resetContextStore,
 } from '../../srv/lib/context-store';
+import { captureTokenUsage, reliableLlm } from '../../srv/lib/llm-failure';
 
 let dir: string;
 const env = { ...process.env };
@@ -50,6 +51,7 @@ const llm: ILlm = {
           completionTokens: 20,
           totalTokens: 30,
           cachedInputTokens: 7,
+          cacheCreationInputTokens: 2,
         },
       },
     };
@@ -115,8 +117,137 @@ test('full captures complete requests and chat/stream responses with isolated se
     input_tokens: 10,
     output_tokens: 20,
     cached_tokens: 7,
+    cache_creation_tokens: 2,
     ok: 1,
   });
+  expect(data[2]).toMatchObject({
+    input_tokens: null,
+    output_tokens: null,
+    cached_tokens: null,
+    cache_creation_tokens: null,
+  });
+});
+
+test.each(['deltas', 'final', 'trailing zero'] as const)(
+  'full stream capture and spend preview agree for %s usage',
+  async (shape) => {
+    const total: LlmUsage = {
+      promptTokens: 17,
+      completionTokens: 9,
+      totalTokens: 26,
+      cachedInputTokens: 4,
+      cacheCreationInputTokens: 2,
+      reasoningTokens: 3,
+    };
+    const streaming: ILlm = {
+      ...llm,
+      async *streamChat() {
+        if (shape === 'final') {
+          yield { ok: true, value: { content: text } };
+          yield { ok: true, value: { content: '', usage: total } };
+        } else {
+          yield {
+            ok: true,
+            value: {
+              content: '',
+              usage: {
+                ...total,
+                completionTokens: 1,
+                totalTokens: 18,
+                reasoningTokens: 1,
+              },
+            },
+          };
+          yield {
+            ok: true,
+            value: {
+              content: text,
+              usage: {
+                promptTokens: 0,
+                completionTokens: 8,
+                totalTokens: 8,
+                reasoningTokens: 2,
+              },
+            },
+          };
+          if (shape === 'trailing zero')
+            yield {
+              ok: true,
+              value: {
+                content: '',
+                usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+              },
+            };
+        }
+        yield { ok: true, value: { content: '', finishReason: 'stop' } };
+      },
+    };
+    const captured = reliableLlm(captureLlm(streaming, 'chat', 'full'));
+    const spend = captureTokenUsage();
+    const expected = {
+      ...total,
+      models: { test: { ...total, requests: 1 } },
+    };
+    await spend.run(async () => {
+      for await (const chunk of captured.streamChat(messages)) {
+        if (!chunk.ok) throw chunk.error;
+        if (chunk.value.finishReason === 'stop')
+          expect(spend.streamUsage()).toEqual(expected);
+      }
+    });
+    expect(spend.usage()).toEqual(expected);
+    expect(spend.streamUsage()).toEqual(expected);
+    await drainContext();
+    expect(rows()).toEqual([
+      expect.objectContaining({
+        input_tokens: total.promptTokens,
+        output_tokens: total.completionTokens,
+        cached_tokens: total.cachedInputTokens,
+        cache_creation_tokens: total.cacheCreationInputTokens,
+        ok: 1,
+      }),
+    ]);
+  },
+);
+
+test('migrates existing context databases without losing rows or token counters', async () => {
+  const db = new DatabaseSync(join(dir, 'context.sqlite'));
+  try {
+    db.exec(`CREATE TABLE context_calls (
+      id TEXT PRIMARY KEY, ts TEXT, session TEXT, component TEXT, model TEXT,
+      trace TEXT, messages TEXT, tools TEXT, options TEXT, response TEXT,
+      input_tokens INTEGER, output_tokens INTEGER, cached_tokens INTEGER,
+      duration_ms REAL, ok INTEGER, error TEXT)`);
+    db.exec(`INSERT INTO context_calls
+      (id, input_tokens, output_tokens, cached_tokens, ok)
+      VALUES ('existing', 17, 9, 4, 1)`);
+  } finally {
+    db.close();
+  }
+  const captured = captureLlm(llm, 'chat', 'full');
+  await captured.chat(messages);
+  await drainContext();
+  await resetContextStore();
+  await captured.chat(messages);
+  await drainContext();
+  const data = rows();
+  expect(data).toHaveLength(3);
+  expect(data[0]).toMatchObject({
+    id: 'existing',
+    input_tokens: 17,
+    output_tokens: 9,
+    cached_tokens: 4,
+    cache_creation_tokens: null,
+    ok: 1,
+  });
+  for (const row of data.slice(1))
+    expect(row).toMatchObject({
+      input_tokens: 10,
+      output_tokens: 20,
+      cached_tokens: 7,
+      cache_creation_tokens: 2,
+      ok: 1,
+    });
 });
 test.each([
   [

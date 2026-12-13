@@ -105,6 +105,37 @@ export async function loadAgentProfileSeeds(
   );
   return parseAgentProfileSeeds(files);
 }
+
+let shippedSeeds: AgentProfileRecord[] | undefined;
+
+function needsSeedPolicy({ metadata }: RagDocument): boolean {
+  return metadata.kind === 'planner-author' && metadata.tools === undefined;
+}
+
+/** Fill the legacy planner-author policy from the matching release seed. */
+export async function normalizeStoredAgentProfiles(
+  documents: RagDocument[],
+  seeds?: readonly AgentProfileRecord[],
+): Promise<RagDocument[]> {
+  if (!documents.some(needsSeedPolicy)) return documents;
+  let release = seeds ?? shippedSeeds;
+  if (!release) {
+    const defaults = await loadAgentProfileSeeds();
+    shippedSeeds ??= defaults;
+    release = shippedSeeds;
+  }
+  return documents.map((document) => {
+    if (!needsSeedPolicy(document)) return document;
+    const seed = release.find(({ id }) => id === document.id);
+    return seed?.metadata.kind === 'planner-author'
+      ? {
+          ...document,
+          metadata: { ...document.metadata, tools: seed.metadata.tools },
+        }
+      : document;
+  });
+}
+
 type MetadataValue =
   | string
   | number
@@ -141,16 +172,26 @@ export async function seedAgentProfiles(
   }
   await store.ensureGlobal();
   const existing = await store.read();
-  const validate = (documents: RagDocument[]): void => {
-    const ids = new Set<string>();
+  const normalized = await normalizeStoredAgentProfiles(
+    existing,
+    validatedSeeds,
+  );
+  const legacyIds = new Set(
+    normalized
+      .filter((document, index) => document !== existing[index])
+      .map(({ id }) => id),
+  );
+  const validate = (documents: RagDocument[]) => {
+    const records = new Map<string, AgentProfileRecord>();
     for (const document of documents) {
       const record = validateAgentProfileRecord(document);
-      if (ids.has(record.id))
+      if (records.has(record.id))
         throw new Error('Duplicate agent record identity');
-      ids.add(record.id);
+      records.set(record.id, record);
     }
+    return records;
   };
-  validate(existing);
+  const records = validate(normalized);
   for (const required of [
     'analyst',
     'executor',
@@ -165,18 +206,13 @@ export async function seedAgentProfiles(
       !existing.some((record) => record.id === required)
     )
       throw new Error(`Missing required agent seed: ${required}`);
-  const records = new Map(
-    existing.map((document) => {
-      const record = validateAgentProfileRecord(document);
-      return [record.id, record];
-    }),
-  );
   const log = cds.log('agent-profiles');
   let updated = 0;
   for (const seed of validatedSeeds) {
     const record = records.get(seed.id);
     if (
       !record ||
+      legacyIds.has(seed.id) ||
       record.text !== seed.text ||
       JSON.stringify(canonicalMetadata(record.metadata)) !==
         JSON.stringify(canonicalMetadata(seed.metadata))

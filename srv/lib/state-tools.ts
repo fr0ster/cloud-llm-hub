@@ -39,11 +39,15 @@ import { return_error } from '@mcp-abap-adt/lib/utils';
 import { z } from 'zod';
 import type { ToolDocInput } from '../agent-manager';
 import { freshConnectionOf } from '../connections/fresh-connections';
-import { getRagCallerIdentity } from '../request-session';
+import {
+  getRagCallerIdentity,
+  type RagCallerIdentity,
+} from '../request-session';
 import {
   isToolDenied,
   restrictionExporterOptions,
 } from './access-restrictions';
+import type { ExpositionLevel } from './exposition';
 import { loggerAdapter } from './logger';
 import type { LongSession } from './long-session';
 import {
@@ -150,6 +154,8 @@ export interface StateCall {
   userId: string;
   context: HandlerContext;
   policy: ScriptPolicy;
+  exposition?: ExpositionLevel[];
+  channel?: RagCallerIdentity['channel'];
 }
 
 /**
@@ -228,6 +234,9 @@ export async function callStateTool(
       userId: session.userId,
       sessionId: session.key,
       admin: getRagCallerIdentity().admin,
+      channel: call.channel ?? getRagCallerIdentity().channel,
+      exposition: call.exposition,
+      systemType,
     },
     async () => {
       session.stateBindings ??= new SessionStateBindings();

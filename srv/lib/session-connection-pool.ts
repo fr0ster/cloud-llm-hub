@@ -24,6 +24,7 @@ import {
 } from './request-system-context';
 import { compare } from './session-connection';
 import { cachedSystemIdentity } from './system-identity-cache';
+import { parseSystemType, resolveSystemType } from './system-type';
 import {
   processConnectionClosed,
   processConnectionOpened,
@@ -186,6 +187,15 @@ export class SessionConnectionFactory {
   }
   get exposition(): ExpositionLevel[] {
     return [...this.#exposition];
+  }
+  systemType(destination: string) {
+    return resolveSystemType(
+      this.#snapshot?.headers ?? {},
+      parseSystemType(
+        this.#environment.get(destination)?.systemType,
+        'destination',
+      ),
+    );
   }
   /** Explicit allow-list: connection credentials must never reach the planner. */
   environment(destination: string): string[] {
