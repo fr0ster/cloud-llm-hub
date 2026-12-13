@@ -55,9 +55,23 @@ export function contextWorker(): void {
           id TEXT PRIMARY KEY, ts TEXT, session TEXT, component TEXT, model TEXT,
           trace TEXT, messages TEXT, tools TEXT, options TEXT, response TEXT,
           input_tokens INTEGER, output_tokens INTEGER, cached_tokens INTEGER,
+          cache_creation_tokens INTEGER,
           duration_ms REAL, ok INTEGER, error TEXT)`);
+        if (
+          !database
+            .prepare('PRAGMA table_info(context_calls)')
+            .all()
+            .some((column) => column.name === 'cache_creation_tokens')
+        )
+          database.exec(
+            'ALTER TABLE context_calls ADD COLUMN cache_creation_tokens INTEGER',
+          );
         statement = database.prepare(
-          'INSERT INTO context_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          `INSERT INTO context_calls (
+            id, ts, session, component, model, trace, messages, tools, options,
+            response, input_tokens, output_tokens, cached_tokens,
+            cache_creation_tokens, duration_ms, ok, error
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
       }
       statement?.run(
@@ -74,6 +88,7 @@ export function contextWorker(): void {
         row.inputTokens,
         row.outputTokens,
         row.cachedTokens,
+        row.cacheCreationTokens,
         row.durationMs,
         row.ok ? 1 : 0,
         row.error,

@@ -35,7 +35,6 @@ import type { Request } from 'express';
 import { getAgentConfig } from '../agent-config';
 import {
   createAgentProfileSource,
-  docsMcp,
   getCollectionRegistry,
   getSmartAgent,
   runWithRequestConnection,
@@ -54,6 +53,7 @@ import {
   planAuthorBriefRequest,
   planAuthorMode,
 } from './brief-plan-author';
+import { runWithCallerExposition } from './caller-exposition';
 import {
   clearUnusableCheckerFailures,
   unusableCheckerPlanSteps,
@@ -1289,14 +1289,19 @@ async function open(
                           withWriteActions(
                             () => journalForTurn(turn.traceId).values(),
                             () =>
-                              decoratePlanner(planner).process(input, {
-                                ...options,
-                                ...callOptionsFor(
-                                  caller.ragCaller ??
-                                    options.caller ??
-                                    boundCaller.value,
-                                ),
-                              }),
+                              runWithCallerExposition(
+                                factory.exposition,
+                                () =>
+                                  decoratePlanner(planner).process(input, {
+                                    ...options,
+                                    ...callOptionsFor(
+                                      caller.ragCaller ??
+                                        options.caller ??
+                                        boundCaller.value,
+                                    ),
+                                  }),
+                                factory.systemType(destination),
+                              ),
                           ),
                         ),
                     ),
@@ -1468,7 +1473,7 @@ async function open(
           return [
             ...context,
             environment(),
-            `[worker profiles] ${JSON.stringify(docsMcp().describeWorkers(workers.value))}`,
+            `[worker profiles] ${JSON.stringify(workers.value)}`,
           ];
         },
       }),

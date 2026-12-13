@@ -91,7 +91,9 @@ test('five role maps remain bound through coordinator, author, executor and chec
             tools: 'read-only',
             result: name === 'checker' ? 'verdict' : 'report',
           }
-        : {}),
+        : kind === 'planner-author'
+          ? { tools: 'read-only' }
+          : {}),
     },
   });
   const source = new AgentProfileSource(
@@ -162,6 +164,11 @@ test('five role maps remain bound through coordinator, author, executor and chec
     grants: () => new Set(),
     buildPlanner: async () => agent(),
     buildPlanAuthor: async () => agent(),
+    planAuthorPolicy: async (mode) => {
+      const resolved = await source.planAuthorPolicy(mode);
+      if (!resolved.ok) throw new Error(resolved.error.message);
+      return resolved.value;
+    },
     buildWorker: async (profile) => ({
       name: profile.name,
       capabilities: { contextPolicy: 'optional' },

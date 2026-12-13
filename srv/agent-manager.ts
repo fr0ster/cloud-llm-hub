@@ -94,16 +94,38 @@ export function coordinatorToolsClient() {
 import { toolSearchText } from '@mcp-abap-adt/lib/tool-search';
 import { AgentProfileRunner } from './lib/agent-profile-runner';
 import { AgentProfileSource } from './lib/agent-profile-source';
+import { effectiveProfileTools } from './lib/agent-profile-tools';
+import {
+  callerExposition,
+  runWithCallerExposition,
+} from './lib/caller-exposition';
+
+export { runWithCallerExposition } from './lib/caller-exposition';
+
 import { compositeMcpClient } from './lib/composite-mcp-client';
 import { watchDestinations } from './lib/destination-watch';
 import { guardLlmOnlyAgent } from './lib/llm-only-guard';
 import { longSessionsIfReady } from './lib/long-session';
 import {
+  dialogueRagToolAllowed,
   isRagTool,
   isRagToolExposed,
+  ragDescription,
+  ragSchema,
   ragToolEffect,
   ragToolNames,
 } from './lib/rag-tool-catalogue';
+import {
+  isResourceReader,
+  resourceReadClient,
+} from './lib/resource-read-client';
+import {
+  catalogueResources,
+  configureToolCatalogue,
+  requiredArguments,
+  type ToolCatalogueMode,
+  toolClasses,
+} from './lib/tool-catalogue-resources';
 import { withToolResultCap } from './lib/tool-result-cap';
 /**
  * Agent Manager - SmartAgent lifecycle management
@@ -163,6 +185,7 @@ import {
   TextOnlyEmbedding,
   type ToolCandidate,
   terminalRunError,
+  type WorkerProfile,
 } from '@mcp-abap-adt/llm-agent';
 import {
   ADAPTIVE_CONTROLLER_SYSTEM,
@@ -237,6 +260,7 @@ import {
   DialogueRagMcpClient,
   dialogueResultToolSelection,
   llmOnlyReadToolSelection,
+  runWithDialogueRagTools,
   withDialogueRagTools,
 } from './lib/dialogue-rag-tools';
 import { type ExpositionLevel, resolveExposition } from './lib/exposition';
@@ -303,6 +327,7 @@ import {
   isReadOnlyTools,
   isToolGateBypassed,
   profileToolAllowed,
+  runWithSessionId,
 } from './request-session';
 
 // ---------------------------------------------------------------------------
@@ -1036,18 +1061,6 @@ function getDumpBuffer(): DumpBufferStore {
     dumpBufferSingleton = makeDefaultDumpBuffer(process.env);
   }
   return dumpBufferSingleton;
-}
-
-const callerExposition = new AsyncLocalStorage<{
-  exposition: ExpositionLevel[] | undefined;
-}>();
-
-/** Bind profile grants before a headless call has a SAP connection. */
-export function runWithCallerExposition<T>(
-  exposition: ExpositionLevel[] | undefined,
-  run: () => T,
-): T {
-  return callerExposition.run({ exposition }, run);
 }
 
 const connectionALS = new AsyncLocalStorage<{
@@ -2038,17 +2051,21 @@ export function reservedToolNames(): string[] {
   ];
 }
 export function docsMcp(): ExternalMcp {
-  externalDocs ??= new ExternalMcp(
-    getAgentConfig().externalMcp ?? {
-      roles: { planner: [], executor: [], checker: [], analyst: [] },
-      trust: {},
-    },
+  if (externalDocs) return externalDocs;
+  const configured = getAgentConfig().externalMcp ?? {
+    roles: { planner: [], executor: [], checker: [], analyst: [] },
+    trust: {},
+  };
+  // Retain configured namespaces, but never discover planner-only destinations.
+  externalDocs = new ExternalMcp(
+    configured,
     reservedToolNames,
     undefined,
     undefined,
     undefined,
     externalToolEmbedder,
     () => providers?.embedding?.probeQueryEmbedder,
+    ['planner'],
   );
   return externalDocs;
 }
@@ -2182,13 +2199,47 @@ export function agentHandlerEntries() {
   );
 }
 
-export function listToolDefsFromExporter(): ToolDocInput[] {
-  const coreTools = exporterEntries().map((e) => ({
-    name: e.toolDefinition.name,
-    annotations: toolDefinitionAnnotations(e.toolDefinition),
-    description: agentToolDescription(e.toolDefinition.description),
-    inputSchema: toJsonSchema(e.toolDefinition.inputSchema),
-  }));
+function toolSurfaceForSystem(
+  definition: ReturnType<typeof exporterEntries>[number]['toolDefinition'],
+  systemType?: ReturnType<typeof connectionSystemType>,
+) {
+  if (!systemType) return definition;
+  if (
+    definition.available_in?.length &&
+    !definition.available_in.includes(systemType)
+  )
+    return undefined;
+  const variant =
+    definition.variants?.[systemType === 'cloud' ? 'cloud' : 'onprem'];
+  if (definition.variants && !variant) return undefined;
+  return variant
+    ? {
+        ...definition,
+        ...envelopeSurface(
+          definition.name,
+          variant.description,
+          variant.inputSchema,
+        ),
+      }
+    : definition;
+}
+
+export function listToolDefsFromExporter(
+  systemType?: ReturnType<typeof connectionSystemType>,
+): ToolDocInput[] {
+  const coreTools = exporterEntries().flatMap((e) => {
+    const definition = toolSurfaceForSystem(e.toolDefinition, systemType);
+    return definition
+      ? [
+          {
+            name: definition.name,
+            annotations: toolDefinitionAnnotations(definition),
+            description: agentToolDescription(definition.description),
+            inputSchema: toJsonSchema(definition.inputSchema),
+          },
+        ]
+      : [];
+  });
   return mergeCloudLocalTools(coreTools);
 }
 
@@ -3238,6 +3289,7 @@ export async function buildEmbeddedMcpAdapter(
           // Fixed here, in the calling worker's context: its roles, profile
           // and a checker's read-only ceiling; a script passes what a direct call passes.
           policy: agentScriptPolicy(requestScope.exposition ?? [], systemType),
+          exposition: requestScope.exposition,
         });
       } else {
         const entry = new HandlerExporter({
@@ -3366,23 +3418,10 @@ export async function buildEmbeddedMcpAdapter(
                 !isReadOnlyTool(tool.name, getToolAnnotations().get(tool.name)))
             )
               return [];
-            if (!systemType || !definition) return [tool];
-            if (
-              definition.available_in?.length &&
-              !definition.available_in.includes(systemType)
-            )
-              return [];
-            const variant =
-              definition.variants?.[
-                systemType === 'cloud' ? 'cloud' : 'onprem'
-              ];
-            if (definition.variants && !variant) return [];
-            if (!variant) return [tool];
-            const surface = envelopeSurface(
-              tool.name,
-              variant.description,
-              variant.inputSchema,
-            );
+            if (!definition) return [tool];
+            const surface = toolSurfaceForSystem(definition, systemType);
+            if (!surface) return [];
+            if (surface === definition) return [tool];
             return [
               {
                 ...tool,
@@ -3705,7 +3744,7 @@ export async function buildPlannerAgent(
   config: AgentConfig,
   systemPrompt: string,
   authorClient?: IMcpClient,
-  options?: CallOptions,
+  _options?: CallOptions,
   recorder?: RecordingMcpClient,
 ): Promise<SmartAgent> {
   const llm = await getOrCreateSharedLlms(
@@ -3732,8 +3771,13 @@ export async function buildPlannerAgent(
   );
   const plannerClient =
     authorClient ??
-    new DialogueRagMcpClient(coordinatorToolsClient(), undefined, true);
-  // Hard planners retain every SAP/control tool and select external tools separately.
+    // The coordinator has no profile tool policy; its fixed controls also read hub resources.
+    new DialogueRagMcpClient(
+      compositeMcpClient([resourceReadClient(), coordinatorToolsClient()]),
+      undefined,
+      true,
+    );
+  // Hard planners retain their local control and knowledge tools.
   const plannerTools: IRag = {
     query: async (_query, _k, options) => {
       const listed = await plannerClient.listTools(options);
@@ -3753,10 +3797,7 @@ export async function buildPlannerAgent(
     healthCheck: async () => ({ ok: true, value: undefined }),
   };
   const plannerRecorder = new RecordingMcpClient(
-    compositeMcpClient([
-      ...(await docsMcp().clients('planner', options, roleResolver)),
-      plannerClient,
-    ]),
+    compositeMcpClient([plannerClient]),
     undefined,
     config.agent.toolResultMaxChars,
     recorder !== undefined,
@@ -3790,7 +3831,7 @@ export async function buildPlannerAgent(
         ? consumerHistoryRag
         : getSharedHistoryRag(),
     )
-    .setToolsRag(docsMcp().withToolsRag(plannerTools, 'planner'))
+    .setToolsRag(plannerTools)
     .withClassification(false)
     .withMode('hard');
   await configureToolRetriever(builder, config);
@@ -3816,17 +3857,8 @@ export function createAgentProfileSource(
       docsMcp().refresh();
     },
     catalogue: () => [
-      ...[...getToolExpositionMap().keys()]
-        .filter((name) => !isRagTool(name) && !isToolDenied(name))
-        .map((name) => ({
-          name,
-          effect: isReadOnlyTool(name, getToolAnnotations().get(name))
-            ? ('read' as const)
-            : ('write' as const),
-        })),
-      ...docsMcp().catalogue(),
+      ...destinationProfileToolCatalogue(),
       ...userMcpCatalogue(),
-      ...ragToolNames.map((name) => ({ name, effect: ragToolEffect(name) })),
     ],
     userId,
     globalCollectionId: profiles.collectionId,
@@ -3874,11 +3906,12 @@ async function prepareCompatibilityWorker<T>(
   }
 }
 
+/** Keep registered identities even when deployment restrictions remove their grant. */
 export function destinationProfileToolCatalogue(external = docsMcp()) {
   return [
     { name: submitVerdictTool.name, effect: 'read' as const },
     ...[...getToolExpositionMap().keys()]
-      .filter((name: string) => !isRagTool(name) && !isToolDenied(name))
+      .filter((name: string) => !isRagTool(name))
       .map((name) => ({
         name,
         effect: isReadOnlyTool(name, getToolAnnotations().get(name))
@@ -3893,52 +3926,177 @@ export function destinationProfileToolCatalogue(external = docsMcp()) {
   ];
 }
 
+function profileCatalogue(role?: string, external = docsMcp()) {
+  return [
+    ...destinationProfileToolCatalogue(external),
+    ...(role ? userMcpCatalogue(role) : []),
+  ];
+}
+
+function profileGrants(role?: string, external = docsMcp()) {
+  return new Set(
+    profileCatalogue(role, external)
+      .filter((tool) => {
+        if (isToolDenied(tool.name)) return false;
+        if (role === 'planner-author')
+          return (
+            Boolean(getRequestUserId()) &&
+            (isResourceReader(tool.name) ||
+              (isRagTool(tool.name) && tool.effect === 'read'))
+          );
+        if (tool.name === submitVerdictTool.name || ownsUserMcpTool(tool.name))
+          return true;
+        if (external.owns(tool.name))
+          return role ? external.toolNames(role).includes(tool.name) : true;
+        if (isRagTool(tool.name)) return Boolean(getRequestUserId());
+        const caller = callerExposition.getStore();
+        const allowed = caller
+          ? caller.exposition
+          : connectionALS.getStore()?.exposition;
+        return (
+          allowed?.some(
+            (level) => level === getToolExpositionMap().get(tool.name),
+          ) &&
+          (!allowed.every((level) => level !== 'high') ||
+            tool.effect === 'read')
+        );
+      })
+      .map((tool) => tool.name),
+  );
+}
+
+configureToolCatalogue(async (identity) => {
+  if (!identity.sessionId || !providers) return [];
+  const mode = getAgentConfig().toolCatalogue ?? 'split';
+  if (mode === 'off') return [];
+  const resolve = async () => {
+    // Discover executor metadata, never call an external tool from the reader.
+    await docsMcp().clients('executor');
+    const resolved = await createAgentProfileSource(identity.userId).get(
+      'executor',
+    );
+    if (!resolved.ok) return [];
+    return executorCatalogueResources(resolved.value, mode);
+  };
+  if (
+    identity.userId === getRequestUserId() &&
+    identity.sessionId === getRequestSessionId()
+  )
+    return resolve();
+  // A library key can be read by a script after its HTTP request has ended.
+  // Never borrow another request's roles or browser MCP bridge.
+  return runWithSessionId(
+    identity.sessionId,
+    () =>
+      runWithCallerExposition(
+        identity.exposition,
+        resolve,
+        identity.systemType,
+      ),
+    undefined,
+    identity.userId,
+    {
+      admin: identity.admin,
+      channel: identity.channel ?? 'mcp-agent',
+      userMcpSession:
+        identity.channel !== 'mcp-agent'
+          ? longSessionsIfReady()?.get(
+              identity.userId,
+              identity.sessionId ?? '',
+            )
+          : undefined,
+    },
+  );
+});
+
+/** Render the live role catalogue without borrowing the reader's profile ceiling. */
+export function executorCatalogueResources(
+  profile: WorkerProfile,
+  mode: ToolCatalogueMode,
+  external = docsMcp(),
+) {
+  if (mode === 'off' || profile.result === 'verdict') return [];
+  const permissions = runWithDialogueRagTools(() =>
+    effectiveProfileTools({
+      acceptsPolicyName: acceptsExternalPolicyName,
+      catalogue: profileCatalogue('executor', external),
+      grants: profileGrants('executor', external),
+      result: profile.result,
+      policy: profile.tools,
+    }),
+  );
+  const connection = connectionALS.getStore()?.connection;
+  const systemType =
+    callerExposition.getStore()?.systemType ??
+    (connection && connectionSystemType(connection));
+  const library = systemType ? listToolDefsFromExporter(systemType) : [];
+  const definitions = [
+    ...library,
+    ...(library.some((tool) => tool.name === 'RunScript') &&
+    !isToolDenied('RunScript')
+      ? [findToolsDefinition]
+      : []),
+    ...ragToolNames
+      .filter((name) => dialogueRagToolAllowed(name, 'worker'))
+      .map((name) => ({
+        name,
+        description: ragDescription(name, 'worker'),
+        inputSchema: z.toJSONSchema(ragSchema(name, 'worker'), { io: 'input' }),
+      })),
+  ].flatMap((tool) => {
+    const className = toolClasses[tool.name];
+    return className
+      ? [
+          {
+            name: tool.name,
+            description: tool.description,
+            required: requiredArguments(tool.inputSchema),
+            className,
+          },
+        ]
+      : [];
+  });
+  const externalTools = external.toolDefinitions('executor').map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    required: requiredArguments(tool.inputSchema),
+    className: `external/${encodeURIComponent(tool.destination)}`,
+  }));
+  const user = userMcpCatalogue('executor').map((tool) => ({
+    name: tool.name,
+    description: tool.definition.description,
+    required: requiredArguments(tool.definition.inputSchema),
+    className: `user-mcp/${encodeURIComponent(tool.server.name)}`,
+  }));
+  return catalogueResources(
+    [...definitions, ...externalTools, ...user].filter((tool) =>
+      permissions.allows(tool.name),
+    ),
+    mode,
+  );
+}
+
 function destinationProfileRunner(
   mcpAdapter: IMcpClient,
   toolsRag: ExpositionFilteringRag,
   config: AgentConfig,
   injectHistory = false,
 ): AgentProfileRunner {
-  const catalogue = (role?: string) => [
-    ...destinationProfileToolCatalogue(),
-    ...(role ? userMcpCatalogue(role) : []),
-  ];
   return new AgentProfileRunner({
     acceptsPolicyName: acceptsExternalPolicyName,
     trustResolver: getTrustResolver,
     prepareTools: async (role, options) => {
       await docsMcp().clients(role, options);
     },
-    plannerKnowledgeTools: () =>
-      docsMcp()
-        .catalogue('planner')
-        .map((tool) => tool.name),
-    catalogue,
-    grants: (role) =>
-      new Set(
-        catalogue(role)
-          .filter((tool) => {
-            if (
-              tool.name === submitVerdictTool.name ||
-              docsMcp().owns(tool.name) ||
-              ownsUserMcpTool(tool.name)
-            )
-              return true;
-            if (isRagTool(tool.name)) return Boolean(getRequestUserId());
-            const caller = callerExposition.getStore();
-            const allowed = caller
-              ? caller.exposition
-              : connectionALS.getStore()?.exposition;
-            return (
-              allowed?.some(
-                (level) => level === getToolExpositionMap().get(tool.name),
-              ) &&
-              (!allowed.every((level) => level !== 'high') ||
-                tool.effect === 'read')
-            );
-          })
-          .map((tool) => tool.name),
-      ),
+    planAuthorPolicy: async (mode, options) => {
+      const result = await createAgentProfileSource(
+        getRequestUserId() ?? 'anonymous',
+      ).planAuthorPolicy(mode, options);
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value;
+    },
+    catalogue: profileCatalogue,
+    grants: profileGrants,
     buildWorker: async (profile, systemPrompt, options) => {
       options?.signal?.throwIfAborted();
       if (profile.result === 'verdict') {
@@ -4004,42 +4162,30 @@ function destinationProfileRunner(
     buildPlanAuthor: async (input, options) => {
       const { systemPrompt } = input;
       options?.signal?.throwIfAborted();
-      const client = new DialogueRagMcpClient(
-        {
-          listTools: async () => ({ ok: true, value: [] }),
-          callTool: async () => ({
-            ok: true,
-            value: { isError: true, content: 'Tool unavailable' },
-          }),
-        },
-        () => {
-          const registry = getCollectionRegistry();
-          return new Proxy(registry, {
-            get(target, property) {
-              if (property === 'getCollection')
-                return async (id: string) => {
-                  const meta = await target.getCollection(id);
-                  return meta?.collectionKind === 'agents' ? null : meta;
-                };
-              if (property === 'listCollections')
-                return async (
-                  ...args: Parameters<typeof registry.listCollections>
-                ) =>
-                  (await target.listCollections(...args)).filter(
-                    (meta) => meta.collectionKind !== 'agents',
-                  );
-              const value = Reflect.get(target, property);
-              return typeof value === 'function' ? value.bind(target) : value;
-            },
-          });
-        },
-      );
-      const allowed = new Set([
-        'rag_search',
-        'rag_read',
-        'collection_records',
-        'collections_list',
-      ]);
+      const client = new DialogueRagMcpClient(resourceReadClient(), () => {
+        const registry = getCollectionRegistry();
+        return new Proxy(registry, {
+          get(target, property) {
+            if (property === 'getCollection')
+              return async (id: string) => {
+                const meta = await target.getCollection(id);
+                return meta?.collectionKind === 'agents' ? null : meta;
+              };
+            if (property === 'listCollections')
+              return async (
+                ...args: Parameters<typeof registry.listCollections>
+              ) =>
+                (await target.listCollections(...args)).filter(
+                  (meta) => meta.collectionKind !== 'agents',
+                );
+            const value = Reflect.get(target, property);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+      const allowed = (name: string) =>
+        isResourceReader(name) ||
+        (isRagTool(name) && ragToolEffect(name) === 'read');
       const filtered: IMcpClient = {
         listTools: async (callOptions) => {
           const result = await client.listTools(callOptions);
@@ -4047,8 +4193,7 @@ function destinationProfileRunner(
             ? {
                 ok: true,
                 value: result.value.filter(
-                  (tool) =>
-                    allowed.has(tool.name) && profileToolAllowed(tool.name),
+                  (tool) => allowed(tool.name) && profileToolAllowed(tool.name),
                 ),
               }
             : result;
@@ -4056,7 +4201,7 @@ function destinationProfileRunner(
         callTool: async (name, args, callOptions) => {
           if (!profileToolAllowed(name))
             throw new Error('Plan author profile forbids tool');
-          if (!allowed.has(name)) throw new Error('Plan author tool forbidden');
+          if (!allowed(name)) throw new Error('Plan author tool forbidden');
           return client.callTool(name, args, callOptions);
         },
       };
@@ -4683,17 +4828,6 @@ export async function buildLlmOnlyAgent(
   const mainLlm = await mainLlmPromise;
   const classifierLlm = await classifierLlmPromise;
 
-  const emptyClient: IMcpClient = {
-    listTools: async () => ({ ok: true, value: [] }),
-    callTool: async () => ({
-      ok: true,
-      value: {
-        isError: true,
-        content: 'Tool unavailable in a session without SAP tools.',
-      },
-    }),
-  };
-
   const builder = new SmartAgentBuilder({
     skipModelValidation: config.llm.provider !== 'sap-ai-sdk',
     agent: {
@@ -4732,7 +4866,7 @@ export async function buildLlmOnlyAgent(
     .withRagAccess(getHubRagAccess().access)
     .withMcpClients([
       withToolResultCap(
-        new DialogueRagMcpClient(emptyClient, undefined, false, true),
+        new DialogueRagMcpClient(resourceReadClient(), undefined, false, true),
         config.agent.toolResultMaxChars,
       ),
     ])

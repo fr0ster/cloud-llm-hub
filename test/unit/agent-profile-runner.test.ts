@@ -300,7 +300,7 @@ test('delegate_task rejects a disallowed model before enqueueing any task', asyn
   expect(f.preambles).toEqual([]);
 });
 
-test('planner author receives registered docs as knowledge tools under its parent ceiling', async () => {
+test('planner author uses its stored policy and never receives MCP tools', async () => {
   const f = fixture();
   const baseCatalogue = f.host.catalogue;
   f.host.catalogue = () => [
@@ -311,13 +311,26 @@ test('planner author receives registered docs as knowledge tools under its paren
       'collection_records',
       'collections_list',
       'docs_search',
+      'ReadResource',
+      'ListResources',
     ].map((name) => ({ name, effect: 'read' as const })),
   ];
   f.host.prepareTools = jest.fn(async () => undefined);
-  f.host.plannerKnowledgeTools = () => ['docs_search'];
+  f.host.planAuthorPolicy = async () => ({
+    allow: [
+      'rag_search',
+      'rag_read',
+      'collection_records',
+      'collections_list',
+      'ReadResource',
+      'ListResources',
+    ],
+  });
   f.host.grants = () => new Set(f.host.catalogue().map((tool) => tool.name));
   f.host.buildPlanAuthor = async () => {
-    expect(profileToolAllowed('docs_search')).toBe(true);
+    expect(profileToolAllowed('docs_search')).toBe(false);
+    expect(profileToolAllowed('ReadResource')).toBe(true);
+    expect(profileToolAllowed('ListResources')).toBe(true);
     expect(profileToolAllowed('CreateTable')).toBe(false);
     return f.host.buildPlanner('author');
   };
@@ -327,9 +340,11 @@ test('planner author receives registered docs as knowledge tools under its paren
     options,
   );
   expect(result.ok).toBe(true);
-  expect(f.host.prepareTools).toHaveBeenCalledWith('planner', options);
+  expect(f.host.prepareTools).not.toHaveBeenCalled();
   f.host.buildPlanAuthor = async () => {
     expect(profileToolAllowed('docs_search')).toBe(false);
+    expect(profileToolAllowed('ReadResource')).toBe(false);
+    expect(profileToolAllowed('rag_read')).toBe(true);
     return f.host.buildPlanner('author');
   };
   await runWithProfileTools(new AgentToolPermissions(['rag_read']), () =>

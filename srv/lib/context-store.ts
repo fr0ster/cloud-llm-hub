@@ -116,6 +116,7 @@ export interface ContextRow {
   inputTokens: number | null;
   outputTokens: number | null;
   cachedTokens: number | null;
+  cacheCreationTokens: number | null;
   durationMs: number;
   ok: boolean;
   error: string | null;

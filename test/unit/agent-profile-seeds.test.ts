@@ -128,18 +128,30 @@ test('the analyst seed answers the brief and cites session evidence in its repor
   );
   expect(analyst?.metadata).toMatchObject({
     kind: 'profile',
-    tools: 'read-only',
+    tools: {
+      allow: [
+        'ReadResource',
+        'ListResources',
+        'rag_search',
+        'rag_read',
+        'collection_records',
+        'collections_list',
+        'collection_create',
+        'record_add',
+        'record_update',
+      ],
+    },
     result: 'report',
   });
   for (const instruction of [
     'Answer the questions you are given',
     "Read the user's request and the questions in the brief",
-    'SAP read tools, docs MCP, and user MCP',
-    'store what you gathered in session RAG',
+    'You call no SAP, documentation or other MCP tool',
+    'Store the evidence you use in session RAG',
     '**Answers**. Give one entry per asked question. Quote the question and cite the supporting RAG record IDs',
     "If the brief contains no questions, quote and answer the brief's goal",
-    '**Gathered data**. For each RAG record ID, name the source and describe what the record contains',
-    '**Not found**. Report what you searched for and where you searched',
+    '**Gathered data**. For each RAG record ID, name the resource or record it comes from and describe what the record contains',
+    '**Missing data**. When the given resources and records do not establish an answer',
   ])
     expect(analyst?.text).toContain(instruction);
 });
@@ -153,7 +165,7 @@ test('the executor seed guides script-first workflows and resource handoffs', as
     'A mechanical chain of changes (for example create a table, its CDS view, behavior definition and service, then activate) is one script; the rule above on changes applies to scripts too.',
     'A list, a where-used result or a class source can be large: get it inside a script, never directly.',
     'First, list the sub-tasks the step needs',
-    "Second, call FindTools for each sub-task and take the tool, its arguments and its answer shape from the cards; a script may call any tool FindTools returns, including connected MCP servers' tools, and the hub's tools in your tool list (rag_*, record_*).",
+    "Second, call FindTools for each sub-task and take the tool, its arguments and its answer shape from the cards; never run a script that calls a tool whose card you have not read in this task; a script may call any tool FindTools returns, including connected MCP servers' tools, and the hub's tools in your tool list (rag_*, record_*).",
     'sub-tasks that need only tool results and computation go into one script; start another script only where a sub-task needs your judgement on an earlier result',
     'Never write data you have seen into the script text.',
     'never guess object names.',
@@ -161,10 +173,16 @@ test('the executor seed guides script-first workflows and resource handoffs', as
     'save each unit (object, member or group) with WriteResource',
     'return a registry instead of the data',
     'A count in the answer is a number the script counted from rows, never an estimate',
-    'A tool whose FindTools card has structured answers structuredContent: read its fields (answer.data: items with object_type, object_name, package, role result|container, totals; source parts with include, first_line, last_line, source_hash) instead of parsing content; parse content (JSON or TSV) only for tools without it.',
-    'save the raw text of every SAP tool answer with WriteResource (kind transfer) before parsing it',
-    'run a script that reads the saved answer with ReadResource instead of calling the SAP tool again.',
+    "A tool whose FindTools card has structured answers structuredContent: read its fields instead of parsing content; parse content (JSON or TSV) only for tools without it. Take the shape from the card's structured schema, never from memory.",
+    'answer.data.queries is a list with one entry per target, each with its target, items (object_type, object_name, package, role result|container), totals and errors',
+    'there is no answer.data.items.',
+    "Take object counts from each query's totals and never count items yourself",
+    'search sources only in the packages or objects the task names; search the whole system only when the user asked for that.',
+    'its return value is only the registry of those resources, never rows, name lists or sources.',
+    'save the raw text of every SAP or other MCP tool answer with WriteResource (kind transfer) before parsing it',
+    'run a script that reads the saved answer with ReadResource instead of calling the tool again.',
     'When a script fails, read the error and fix that script; do not switch to direct calls, guessed names or starting over.',
+    'When the script runner itself fails or an answer is too large for the script, split the request into smaller calls (fewer targets, object types or packages per call), save each answer as its own resource, and never call the tool directly instead',
     'A change script logs each change it made and its result (console.log), checks isError after every call and stops at the first failure; after a failure read its log in GetScriptRun and the objects themselves to see what was applied, and never repeat a change that succeeded.',
     'Then read only the resources the answer needs and return references and summaries, never whole sources or full lists.',
   ])
@@ -206,7 +224,7 @@ test.each(['text', 'description', 'tools'])(
     for (const seed of seeds)
       f.documents.set(seed.id, { ...seed, createdAt: '' });
     const executor = seeds.find((record) => record.id === 'executor');
-    if (!executor || executor.metadata.kind !== 'profile')
+    if (executor?.metadata.kind !== 'profile')
       throw new Error('Missing fixture');
     f.documents.set(executor.id, {
       ...executor,
@@ -227,6 +245,29 @@ test.each(['text', 'description', 'tools'])(
     });
   },
 );
+
+test('startup persists tools on older built-in plan authors', async () => {
+  const seeds = await loadAgentProfileSeeds();
+  const f = store();
+  for (const seed of seeds) {
+    const metadata = { ...seed.metadata };
+    if (metadata.kind === 'planner-author') {
+      const { tools: _tools, ...legacy } = metadata;
+      f.documents.set(seed.id, { ...seed, metadata: legacy, createdAt: '' });
+    } else {
+      f.documents.set(seed.id, { ...seed, createdAt: '' });
+    }
+  }
+  await seedAgentProfiles(f.adapter, seeds, 'coordinator');
+  expect(f.upsert.mock.calls.map(([seed]) => seed.id).sort()).toEqual([
+    'planner-create',
+    'planner-revise',
+  ]);
+  for (const seed of seeds.filter(
+    ({ metadata }) => metadata.kind === 'planner-author',
+  ))
+    expect(f.documents.get(seed.id)?.metadata).toEqual(seed.metadata);
+});
 
 test('identical records with reordered metadata are not rewritten', async () => {
   const seeds = await loadAgentProfileSeeds();
@@ -357,6 +398,21 @@ test('new prompt kinds are not worker profiles and old planner records need no s
       'planner-author',
     );
   expect(seeds.some((seed) => seed.id === 'planner')).toBe(false);
+  for (const seed of seeds.filter(
+    ({ metadata }) => metadata.kind === 'planner-author',
+  ))
+    expect(seed.metadata).toMatchObject({
+      tools: {
+        allow: [
+          'rag_search',
+          'rag_read',
+          'collection_records',
+          'collections_list',
+          'ReadResource',
+          'ListResources',
+        ],
+      },
+    });
 });
 
 const trustRule =

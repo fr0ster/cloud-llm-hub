@@ -53,6 +53,7 @@ sk.json
 !**/package.json
 !srv/tool-objects.json
 !srv/tool-intents.json
+!srv/tool-classes.json
 !srv/tool-embeddings.json
 !tools/tool-rag-queries.json
 !tools/eval/tool-selection-cases.json

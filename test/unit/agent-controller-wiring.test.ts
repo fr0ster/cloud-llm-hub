@@ -14,6 +14,7 @@ import {
 } from '@mcp-abap-adt/llm-agent-mcp';
 import { CompositeSkillManager } from '../../srv/lib/composite-skill-manager';
 import { ragToolEffect, ragToolNames } from '../../srv/lib/rag-tool-catalogue';
+import { resourceReadNames } from '../../srv/lib/resource-read-client';
 import * as skillsPool from '../../srv/lib/skills-pool';
 import { isReadOnlyTools } from '../../srv/request-session';
 
@@ -57,9 +58,10 @@ test.each(['waiting', 'unreachable'] as const)(
       const clients = withMcpClients.mock.calls.at(-1)?.[0];
       expect(clients).toHaveLength(1);
       expect(await clients?.[0].listTools()).toMatchObject({
-        value: ragToolNames
-          .filter((name) => ragToolEffect(name) === 'read')
-          .map((name) => ({ name })),
+        value: [
+          ...ragToolNames.filter((name) => ragToolEffect(name) === 'read'),
+          ...resourceReadNames,
+        ].map((name) => ({ name })),
       });
       expect(
         jest.mocked(SmartAgentBuilder).mock.calls.at(-1)?.[0]?.agent

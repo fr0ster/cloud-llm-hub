@@ -364,6 +364,9 @@ jest.mock('../../srv/lib/session-connection-pool', (): object => ({
     environment() {
       return [];
     }
+    systemType(): string {
+      return 'onprem';
+    }
     async refresh() {}
     async assertPrincipal() {}
   },

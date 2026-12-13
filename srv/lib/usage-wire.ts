@@ -3,7 +3,7 @@ import {
   type PlannerMessageUsage,
   type TokenUsage,
 } from '@mcp-abap-adt/llm-agent';
-import { mergeStreamUsage } from './llm-failure';
+import { mergeUsageSnapshot } from './llm-failure';
 
 interface WireModelTokens {
   prompt_tokens: number;
@@ -114,7 +114,7 @@ function mergeTaskUsage(
   for (const [name, entry] of Object.entries(next.models ?? {})) {
     const earlier = models.get(name);
     models.set(name, {
-      ...mergeStreamUsage(earlier, entry),
+      ...mergeUsageSnapshot(earlier, entry),
       requests: Math.max(earlier?.requests ?? 0, entry.requests),
     });
   }

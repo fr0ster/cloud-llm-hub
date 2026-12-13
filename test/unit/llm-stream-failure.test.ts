@@ -199,10 +199,10 @@ test('a usage-free stream keeps its owner when consumed from another async resou
 
 test('provider stream start exposes cache counts and finalizes a single request', async () => {
   const initial: TokenUsage = {
-    promptTokens: 1531,
-    completionTokens: 0,
-    totalTokens: 1531,
-    cachedInputTokens: 1527,
+    promptTokens: 17,
+    completionTokens: 1,
+    totalTokens: 18,
+    cachedInputTokens: 4,
     cacheCreationInputTokens: 0,
   };
   const provider: ILlm = {
@@ -218,9 +218,10 @@ test('provider stream start exposes cache counts and finalizes a single request'
         ok: true,
         value: {
           content: '',
-          usage: { promptTokens: 0, completionTokens: 177, totalTokens: 177 },
+          usage: { promptTokens: 0, completionTokens: 8, totalTokens: 8 },
         },
       };
+      yield { ok: true, value: { content: '', finishReason: 'stop' } };
     },
   };
   const llm = reliableLlm(provider);
@@ -237,13 +238,22 @@ test('provider stream start exposes cache counts and finalizes a single request'
         expect(spend.streamUsage(pipelineUsage)?.models).toEqual({
           claude: { ...initial, requests: 1 },
         });
+      if (chunk.value.finishReason === 'stop')
+        expect(spend.streamUsage(pipelineUsage)?.models).toEqual({
+          claude: {
+            ...initial,
+            completionTokens: 9,
+            totalTokens: 26,
+            requests: 1,
+          },
+        });
     }
   });
   expect(spend.usage(pipelineUsage)?.models).toEqual({
     claude: {
       ...initial,
-      completionTokens: 177,
-      totalTokens: 1708,
+      completionTokens: 9,
+      totalTokens: 26,
       requests: 1,
     },
   });

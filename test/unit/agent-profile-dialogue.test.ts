@@ -146,11 +146,30 @@ test('dialogue discovers arbitrary names, resolves planner variants and executes
     streamProcess: async function* () {},
   };
   const runner = new AgentProfileRunner({
+    // The shipped checker names its tools, so they must be registered.
     catalogue: () => [
       { name: 'Read', effect: 'read' },
       { name: 'Write', effect: 'write' },
+      { name: 'submit_verdict', effect: 'read' },
+      { name: 'ReadResource', effect: 'read' },
+      { name: 'ListResources', effect: 'read' },
+      { name: 'rag_search', effect: 'read' },
+      { name: 'rag_read', effect: 'read' },
+      { name: 'collection_records', effect: 'read' },
+      { name: 'collections_list', effect: 'read' },
     ],
-    grants: () => new Set(['Read', 'Write']),
+    grants: () =>
+      new Set([
+        'Read',
+        'Write',
+        'submit_verdict',
+        'ReadResource',
+        'ListResources',
+        'rag_search',
+        'rag_read',
+        'collection_records',
+        'collections_list',
+      ]),
     buildWorker: async (profile, preamble) => {
       built.push({ name: profile.name, preamble });
       return {
@@ -161,7 +180,9 @@ test('dialogue discovers arbitrary names, resolves planner variants and executes
           if (profile.result === 'verdict')
             checkerContexts.push(input.context ?? '');
           else for (const entry of trace.entries) input.onToolTrace?.(entry);
-          expect(profileToolAllowed('Read')).toBe(true);
+          // Only the executor calls SAP; the checker reads resources instead.
+          expect(profileToolAllowed('Read')).toBe(profile.result === 'report');
+          expect(profileToolAllowed('ReadResource')).toBe(true);
           expect(profileToolAllowed('Write')).toBe(false);
           return {
             ...(profile.result === 'report' ? { toolTrace: trace } : {}),

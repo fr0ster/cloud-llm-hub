@@ -5,21 +5,30 @@ import {
   getRagCallerIdentity,
   getRequestSessionId,
   getRequestUserId,
+  type RagCallerIdentity,
 } from '../request-session';
+import type { ExpositionLevel } from './exposition';
+import type { SystemType } from './system-type';
 
-interface ResourceIdentity {
+export interface ResourceIdentity {
   readonly userId: string;
   readonly sessionId: string | undefined;
   readonly admin: boolean;
+  readonly exposition?: ExpositionLevel[];
+  readonly channel?: RagCallerIdentity['channel'];
+  readonly systemType?: SystemType;
 }
 
-type ResourceOwner = Omit<ResourceIdentity, 'admin'>;
+type ResourceOwner = Pick<ResourceIdentity, 'userId' | 'sessionId'>;
 
 export const resourceIdentityScope = new AsyncLocalStorage<ResourceIdentity>();
 /** Each library key's owner, fixed at its start. */
 const owners = new Map<SessionKey, ResourceOwner>();
-/** The admin role of each hub session's latest call, by user and session. */
-const roles = new Map<string, boolean>();
+/** The roles of each hub session's latest call, by user and session. */
+const roles = new Map<
+  string,
+  Pick<ResourceIdentity, 'admin' | 'exposition' | 'channel' | 'systemType'>
+>();
 
 function roleKey({ userId, sessionId }: ResourceOwner): string {
   return `${userId}\u0000${sessionId ?? ''}`;
@@ -32,8 +41,8 @@ function identified(identity: ResourceIdentity | undefined) {
 }
 
 /**
- * Runs one call of a hub session as the resource caller. Its admin role
- * becomes the role of every library key of that session, a script's later
+ * Runs one call of a hub session as the resource caller. Its roles
+ * become the roles of every library key of that session, a script's later
  * calls (no caller scope) included: a role lost since the run started is
  * lost to the run too.
  */
@@ -41,7 +50,13 @@ export function runAsResourceCaller<T>(
   identity: ResourceIdentity,
   work: () => T,
 ): T {
-  if (identified(identity)) roles.set(roleKey(identity), identity.admin);
+  if (identified(identity))
+    roles.set(roleKey(identity), {
+      admin: identity.admin,
+      exposition: identity.exposition && [...identity.exposition],
+      channel: identity.channel,
+      systemType: identity.systemType,
+    });
   return resourceIdentityScope.run(identity, work);
 }
 
@@ -65,7 +80,9 @@ export function resourceIdentity(
 ): ResourceIdentity | undefined {
   if (key !== undefined) {
     const owner = owners.get(key);
-    return owner && { ...owner, admin: roles.get(roleKey(owner)) ?? false };
+    return (
+      owner && { ...owner, ...(roles.get(roleKey(owner)) ?? { admin: false }) }
+    );
   }
   const scoped = resourceIdentityScope.getStore();
   if (scoped) return identified(scoped);

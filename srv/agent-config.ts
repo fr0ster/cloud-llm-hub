@@ -17,6 +17,10 @@ import { foundationMaxTokens } from './lib/model-capabilities';
 import { validateModelCatalogProvider } from './lib/model-catalog';
 import { parseModelAllowlist } from './lib/model-policy';
 import { configuredTemperature } from './lib/temperature-config';
+import {
+  type ToolCatalogueMode,
+  toolCatalogueMode,
+} from './lib/tool-catalogue-resources';
 import { parseTrustDefaults, type TrustDefaults } from './lib/trust';
 /**
  * Agent Configuration Module
@@ -196,6 +200,7 @@ export function parseAgentProfilesConfig(
 }
 
 export interface AgentConfig {
+  toolCatalogue?: ToolCatalogueMode;
   toolRetrieval?: ToolRetrievalConfig;
   limits: ExecutionLimits;
   trust: { defaults: TrustDefaults };
@@ -660,8 +665,25 @@ export function loadAgentConfig(
   launch: readonly string[] = process.argv.slice(2),
 ): AgentConfig {
   const agentFile:
-    | { subtaskKReader?: number | string; subtaskKWriter?: number | string }
+    | {
+        subtaskKReader?: number | string;
+        subtaskKWriter?: number | string;
+        toolCatalogue?: string;
+      }
     | undefined = cds.env?.agent;
+  let catalogue =
+    process.env.LLM_AGENT_TOOL_CATALOGUE ?? agentFile?.toolCatalogue ?? 'split';
+  for (let i = 0; i < launch.length; i++) {
+    const arg = launch[i];
+    if (arg.startsWith('--tool-catalogue='))
+      catalogue = arg.slice('--tool-catalogue='.length);
+    else if (arg === '--tool-catalogue') {
+      const next = launch[++i];
+      if (!next || next.startsWith('--'))
+        throw new Error('--tool-catalogue requires a value');
+      catalogue = next;
+    }
+  }
   const historyRetrievalFile:
     | { recencyWeight?: number | string; rrfK?: number | string }
     | undefined = cds.env?.historyRetrieval;
@@ -772,7 +794,13 @@ export function loadAgentConfig(
     10,
   );
 
+  const parsedCatalogue = toolCatalogueMode.safeParse(catalogue);
+  if (!parsedCatalogue.success)
+    throw new BuildValidationError(
+      'Invalid LLM_AGENT_TOOL_CATALOGUE: expected split, single or off',
+    );
   const config: AgentConfig = {
+    toolCatalogue: parsedCatalogue.data,
     toolRetrieval,
     limits,
     trust: {

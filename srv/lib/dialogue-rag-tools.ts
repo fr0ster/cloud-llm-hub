@@ -34,6 +34,10 @@ import {
   isRagToolExposed,
   ragToolEffect,
 } from './rag-tool-catalogue';
+import {
+  isResourceReader,
+  resourceReadDefinitions,
+} from './resource-read-client';
 import { usageRuntime } from './usage/runtime';
 
 export { runWithDialogueRagTools } from './dialogue-rag-scope';
@@ -42,11 +46,13 @@ export { runWithDialogueRagTools } from './dialogue-rag-scope';
 export const llmOnlyReadToolSelection: IToolSelectionStrategy = {
   name: 'llm-only-read-tools',
   select() {
-    return localRagTools(false, true).map(({ name }) => ({
-      text: `Tool: ${name}`,
-      metadata: { id: `tool:${name}`, name },
-      score: 1,
-    }));
+    return [...localRagTools(false, true), ...resourceReadDefinitions].map(
+      ({ name }) => ({
+        text: `Tool: ${name}`,
+        metadata: { id: `tool:${name}`, name },
+        score: 1,
+      }),
+    );
   },
 };
 
@@ -115,7 +121,18 @@ export class LocalRagMcpClient implements IMcpClient {
     this.healthCheck = inner.healthCheck?.bind(inner);
   }
   async listTools(options?: CallOptions): Promise<Result<McpTool[], McpError>> {
-    if (this.readOnly) return { ok: true, value: localRagTools(false, true) };
+    if (this.readOnly) {
+      const readers = await this.inner.listTools(options);
+      return readers.ok
+        ? {
+            ok: true,
+            value: [
+              ...localRagTools(false, true),
+              ...readers.value.filter((tool) => isResourceReader(tool.name)),
+            ],
+          }
+        : readers;
+    }
     const result = await this.inner.listTools(options);
     if (!result.ok) return result;
     const imported = new Map(
@@ -150,7 +167,11 @@ export class LocalRagMcpClient implements IMcpClient {
     args: Parameters<IMcpClient['callTool']>[1],
     options?: CallOptions,
   ): Promise<Result<McpToolResult, McpError>> {
-    if (this.readOnly && (!isRagTool(name) || ragToolEffect(name) !== 'read'))
+    if (
+      this.readOnly &&
+      !isResourceReader(name) &&
+      (!isRagTool(name) || ragToolEffect(name) !== 'read')
+    )
       return {
         ok: true,
         value: {

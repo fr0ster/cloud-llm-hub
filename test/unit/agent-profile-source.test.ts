@@ -1,5 +1,6 @@
 import type { CallOptions, IMcpClient } from '@mcp-abap-adt/llm-agent';
 import { parseAgentProfilesConfig } from '../../srv/agent-config';
+import { loadAgentProfileSeeds } from '../../srv/lib/agent-profile-seeds';
 import type { AgentProfileSelection } from '../../srv/lib/agent-profile-source';
 import {
   type AgentProfileReader,
@@ -29,7 +30,14 @@ const prompt = (
   id: name,
   text: '',
   createdAt: '',
-  metadata: { canonicalKey: name, kind, name },
+  metadata: {
+    canonicalKey: name,
+    kind,
+    name,
+    ...(kind === 'planner-author'
+      ? { tools: { allow: ['rag_read', 'ReadResource', 'ListResources'] } }
+      : {}),
+  },
 });
 function fixture(selection: Partial<AgentProfileSelection> = {}) {
   let selected = 'agents';
@@ -162,6 +170,62 @@ test('selection is exact and foreign, missing and wrong-kind selections fail clo
     error: { code: 'missing' },
   });
 });
+
+test('legacy user copies load and list with the release policies and preserved prompts', async () => {
+  const f = fixture();
+  f.select('own');
+  f.metadata({ id: 'own', scope: 'user', owner: 'reader' });
+  const legacyAuthors = ['planner-create', 'planner-revise'].map((name) => ({
+    id: name,
+    text: `Custom instructions for ${name}`,
+    createdAt: '',
+    metadata: {
+      canonicalKey: name,
+      kind: 'planner-author',
+      name,
+      enabled: true,
+      trust: { correction: 3 },
+    },
+  }));
+  f.records([
+    profile('executor'),
+    prompt('_worker-base', 'worker-base'),
+    prompt('coordinator', 'coordinator'),
+    ...legacyAuthors,
+  ]);
+  const seeds = await loadAgentProfileSeeds();
+  const options: CallOptions = {};
+  expect(await f.source.list(options)).toMatchObject({
+    ok: true,
+    value: [{ name: 'executor' }],
+  });
+  expect(await f.source.getPrompts(options)).toMatchObject({
+    ok: true,
+    value: {
+      plannerCreate:
+        '[source: correction:profiles/planner-create; trust 3]\nCustom instructions for planner-create',
+      plannerRevise:
+        '[source: correction:profiles/planner-revise; trust 3]\nCustom instructions for planner-revise',
+      trust: {
+        plannerCreate: { correction: 3 },
+        plannerRevise: { correction: 3 },
+      },
+    },
+  });
+  for (const mode of ['create', 'revise'] as const) {
+    const seed = seeds.find(({ id }) => id === `planner-${mode}`);
+    if (seed?.metadata.kind !== 'planner-author')
+      throw new Error('Missing planner-author seed');
+    expect(await f.source.planAuthorPolicy(mode, options)).toEqual({
+      ok: true,
+      value: seed.metadata.tools,
+    });
+  }
+  for (const { metadata } of legacyAuthors)
+    expect(metadata).not.toHaveProperty('tools');
+  expect(f.read).toHaveBeenCalledTimes(1);
+});
+
 test('malformed visible records and duplicate keys are invalid without body leaks', async () => {
   const f = fixture();
   f.records([
@@ -368,6 +432,10 @@ test('maps each prompt body by its exact record and kind', async () => {
       plannerRevise:
         '[source: system:profiles/planner-revise; trust 4.8]\nREVISE',
     },
+  });
+  expect(await f.source.planAuthorPolicy('create')).toEqual({
+    ok: true,
+    value: { allow: ['rag_read', 'ReadResource', 'ListResources'] },
   });
   expect(await f.source.get('planner-create')).toMatchObject({
     ok: false,

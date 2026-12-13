@@ -586,13 +586,31 @@ are independent of request model selection.
 
 `rag_read` defaults to 32,000 characters per page, subject to `LLM_AGENT_TOOL_RESULT_MAX_CHARS`. Identical pages inside one agent loop return an `alreadyRead` pointer while their original full-text round remains in the window. Pointers do not extend that lifetime; expired pages or any change to the full record return text again.
 
+### Executor tool catalogue resources
+
+The coordinator and plan authors use local `ListResources` and `ReadResource`
+to discover the executor's effective tools and read session results, without
+a SAP connection. Catalogue resources are read-only and computed from the
+current executor profile, caller roles, access restrictions and available MCP
+servers. They use the `tools` scope and the `mcp-abap://tools/` URI prefix.
+
+For measurement, set `agent.toolCatalogue` in the CAP configuration, override
+it with `LLM_AGENT_TOOL_CATALOGUE`, or pass `--tool-catalogue=<mode>` at launch:
+
+- `split` (default): one Markdown resource per nonempty task class.
+- `single`: one `mcp-abap://tools/all` resource with class sections.
+- `off`: no tool catalogue resources; ordinary resources remain readable.
+
 ### External docs MCP per agent role
 
 Configure `LLM_AGENT_PLANNER_MCP`, `LLM_AGENT_EXECUTOR_MCP`,
 `LLM_AGENT_CHECKER_MCP`, and `LLM_AGENT_ANALYST_MCP` as comma-separated BTP
 Destination names. Unset lists offer no external docs tools to that role.
 Profile names `executor`, `checker`, and `analyst` select their respective lists;
-planner and plan author use the planner list. These destinations declare docs
+the coordinator and plan authors no longer call external MCP tools.
+The planner list is retained in deployment configuration for compatibility but
+does not enable planner clients or discovery; it still preserves configured tool
+namespace identities. These destinations declare docs
 servers: all their tools count as read-only knowledge tools. Write-capable
 external MCP servers are outside this configuration's scope. Profile allow/deny
 rules, read-only policies, and parent ceilings still apply.

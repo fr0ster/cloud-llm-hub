@@ -175,8 +175,10 @@ export class ExternalMcp {
     private readonly now = Date.now,
     private readonly embedder?: () => IRetrievalEmbedder | undefined,
     private readonly probeQueryEmbedder?: () => IQueryEmbedder | undefined,
+    private readonly disabledRoles: readonly ExternalMcpRole[] = [],
   ) {}
   catalogue(role?: ExternalMcpRole): { name: string; effect: 'read' }[] {
+    if (role && this.disabledRoles.includes(role)) return [];
     return [...this.owners]
       .filter(
         ([, owner]) =>
@@ -336,9 +338,13 @@ export class ExternalMcp {
     this.connections.set(destination, pending);
     return pending;
   }
-  private destinations(): string[] {
+  private destinations(activeOnly = false): string[] {
     return [
-      ...new Set(externalMcpRoles.flatMap((role) => this.config.roles[role])),
+      ...new Set(
+        externalMcpRoles
+          .filter((role) => !activeOnly || !this.disabledRoles.includes(role))
+          .flatMap((role) => this.config.roles[role]),
+      ),
     ].sort();
   }
   private rebuildOwners(): void {
@@ -387,7 +393,9 @@ export class ExternalMcp {
         (!role ||
           externalMcpRoles.some(
             (r) =>
-              r === role && this.config.roles[r].includes(owner.destination),
+              r === role &&
+              !this.disabledRoles.includes(r) &&
+              this.config.roles[r].includes(owner.destination),
           ))
       );
     });
@@ -435,6 +443,14 @@ export class ExternalMcp {
       if (entry.destination === destination) this.vectors.delete(name);
     }
     for (const entry of indexed) this.vectors.set(entry.name, entry);
+  }
+  toolDefinitions(role: string) {
+    return this.available(role).flatMap(([name, owner]) => {
+      const tool = this.cached
+        .get(owner.destination)
+        ?.tools.find((tool) => tool.name === owner.tool);
+      return tool ? [{ ...tool, name, destination: owner.destination }] : [];
+    });
   }
   toolNames(role: string): string[] {
     return this.available(role).map(([name]) => name);
@@ -563,7 +579,7 @@ export class ExternalMcp {
   }
   /** Start discovery without delaying profile reads. */
   refresh(): void {
-    for (const destination of this.destinations()) {
+    for (const destination of this.destinations(true)) {
       if ((this.retryAt.get(destination) ?? 0) <= this.now()) {
         // Successful connections can be refreshed after the cooldown too.
         void this.connection(destination);
@@ -576,7 +592,7 @@ export class ExternalMcp {
     resolver?: TrustResolver,
   ): Promise<IMcpClient[]> {
     const selected = externalMcpRoles.find((value) => value === role);
-    if (!selected) return [];
+    if (!selected || this.disabledRoles.includes(selected)) return [];
     options?.signal?.throwIfAborted();
     this.refresh();
     const pending = Promise.all(

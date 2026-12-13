@@ -40,7 +40,13 @@ export function capToolResult(
   // A single whole turn can exceed the page budget and must remain readable.
   if (toolName === 'session_history_read' && !result.isError) return { result };
   // Discovery returns complete cards for the existing ranked hits.
-  if (toolName === 'FindTools' && !result.isError) return { result };
+  if (
+    (toolName === 'FindTools' ||
+      toolName === 'ReadResource' ||
+      toolName === 'ListResources') &&
+    !result.isError
+  )
+    return { result };
   if (toolName && isUserMcpName(toolName)) return { result };
   maxChars = sessionToolResultMaxChars(maxChars);
   if (maxChars === 0) return { result };

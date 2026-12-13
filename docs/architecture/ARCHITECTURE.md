@@ -777,7 +777,7 @@ The coordinator chooses when to verify and which worker performs the check. The 
 The coordinator, plan author and workers have separate prompts and context:
 
 - **Coordinator:** the `coordinator` record (`kind: coordinator`) supplies conversation and orchestration rules. `DialogueSession` supplies conversation, the saved plan and task outcomes. The coordinator calls `plan_create` or `plan_revise` for substantial planning, `plan_get` / `plan_update` for plan state, and `delegate_task`, `get_task`, `list_tasks`, `stop_task` for background work. It does not execute SAP steps itself.
-- **Stateless plan author:** `ProfilePlanAuthor` uses `planner-create` and `planner-revise` records (`kind: planner-author`). Create takes a brief; revise takes the current plan, step states/results and the requested change. Each call returns a plan without keeping a conversation. `preparePlanAuthor` builds a hard-mode SmartAgent with exactly four read tools: `rag_search`, `rag_read`, `collection_records`, `collections_list`. Profile ceilings and the agents-collection exclusion apply; SAP tools and knowledge writes are unavailable. Planning retrieval and session memory are supplied as author notes, together with environment facts and available worker profiles. Usage has component `planner-author`.
+- **Stateless plan author:** `ProfilePlanAuthor` uses `planner-create` and `planner-revise` records (`kind: planner-author`). Create takes a brief; revise takes the current plan, step states/results and the requested change. Each call returns a plan without keeping a conversation. `preparePlanAuthor` builds a hard-mode SmartAgent with the stored planner-author tool policy. The release policies allow `rag_search`, `rag_read`, `collection_records`, `collections_list`, `ReadResource` and `ListResources`. The resource readers use the hub store and do not require a SAP connection. Profile ceilings and the agents-collection exclusion apply; SAP tools, external MCP tools and knowledge writes are unavailable. Planning retrieval and session memory are supplied as author notes, together with environment facts and available worker profiles. Usage has component `planner-author`.
 - **Models:** `LLM_AGENT_PLANNER_MODEL` selects the author model and defaults to `LLM_AGENT_MODEL`. The coordinator uses that same planner model unless `LLM_AGENT_COORDINATOR_MODEL` is set. Both overrides are optional; keeping the author at least as capable as the executor is a deployment rule.
 Profile preparation has no timer by default with llm-agent-libs 30.28.0. Only an explicit valid `LLM_AGENT_PROFILE_TIMEOUT_MS` enables a preparation deadline.
 
@@ -1590,8 +1590,9 @@ and omit tools, leaving hub startup available; discovery retries after cooldown.
 No tool results are cached here.
 
 Worker preparation discovers tools before computing profile permissions. The
-host registers docs tools as read-only; planner authors add only planner docs
-to their knowledge allowlist. Builders attach only the selected role's clients,
+host registers docs tools as read-only. Coordinator and plan authors never attach
+external clients: their local resource reader exposes virtual, read-only executor
+tool catalogues grouped by task class. Worker builders attach only the selected role's clients,
 independent of the caller's MCP connection. Dispatch checks profile permissions
 again. Client-supplied tools remain a separate request mechanism and never enter
 this registry. Embedded/RAG name collisions expose the external tool as

@@ -3,8 +3,10 @@ import {
   BriefPlanAuthor,
   planAuthorBriefRequest,
 } from '../../srv/lib/brief-plan-author';
+import { callerExposition } from '../../srv/lib/caller-exposition';
 import { revisionPlanSchema } from '../../srv/lib/dialogue-store';
 import { bindCaller, callOptionsFor } from '../../srv/lib/rag-caller';
+import type { SystemType } from '../../srv/lib/system-type';
 import type { JournalEntry } from '../../srv/lib/tool-journal';
 import {
   runWithSessionId,
@@ -99,11 +101,17 @@ const mockAuthorAgent: ISmartAgent = {
   streamProcess: async function* () {},
 };
 let mockSession: DialogueSession;
-const mockHeadless = jest.fn(async () => ({
-  session: mockSession,
-  caller: sessionCaller1,
-  toolJournal: () => new Map<string, JournalEntry>(),
-}));
+const mockSystemType = jest.fn<SystemType, [string]>(() => 'onprem');
+function headlessHandle(toolJournal = () => new Map<string, JournalEntry>()) {
+  return {
+    destination: 'TEST',
+    factory: { systemType: mockSystemType },
+    session: mockSession,
+    caller: sessionCaller1,
+    toolJournal,
+  };
+}
+const mockHeadless = jest.fn(async () => headlessHandle());
 const mockRelease = jest.fn();
 const mockLongSession = { userId: 'alice', key: 'owned', destination: 'TEST' };
 const mockRun = jest.fn(
@@ -147,8 +155,6 @@ jest.mock('../../srv/agent-manager', () => ({
       preparePlanAuthor: async () => ({ ok: true, value: mockAuthorAgent }),
     },
   }),
-  runWithCallerExposition: (_levels: string[], run: () => Promise<object>) =>
-    run(),
 }));
 jest.mock('../../srv/lib/dialogue-sessions', () => ({
   headlessDialogueFor: () => mockHeadless(),
@@ -286,6 +292,39 @@ test.each(['plan_create', 'plan_revise'] as const)(
     });
   },
 );
+test.each([
+  ['plan_create', 'cloud'],
+  ['plan_revise', 'legacy'],
+] as const)(
+  '%s uses the session destination type %s without a SAP connection',
+  async (name, systemType) => {
+    if (name === 'plan_revise')
+      await call('plan_create', { session: 'owned', goal: 'Read' });
+    mockSystemType.mockClear().mockReturnValueOnce(systemType);
+    const callTool = mockSession.callTool.bind(mockSession);
+    const observed = jest
+      .spyOn(mockSession, 'callTool')
+      .mockImplementationOnce((...args) => {
+        expect(callerExposition.getStore()?.systemType).toBe(systemType);
+        return callTool(...args);
+      });
+    try {
+      expect(
+        await call(
+          name,
+          name === 'plan_create'
+            ? { session: 'owned', goal: 'Read' }
+            : { session: 'owned', change: 'Read' },
+        ),
+      ).not.toMatchObject({ isError: true });
+      expect(observed).toHaveBeenCalledTimes(1);
+      expect(mockSystemType).toHaveBeenCalledWith('TEST');
+    } finally {
+      observed.mockRestore();
+    }
+  },
+);
+
 test('bound author returns a plan without opening or storing a dialogue', async () => {
   const result = await callBoundPlanAuthor('plan_create', { goal: 'Read' });
   expect(result).not.toMatchObject({ isError: true });
@@ -372,11 +411,7 @@ test.each([false, true])(
   'orchestration reports an unanswered SAP write on context overflow (rejected=%s)',
   async (rejected) => {
     const journal = await journalWithUnansweredSapWrite();
-    mockHeadless.mockResolvedValueOnce({
-      session: mockSession,
-      caller: sessionCaller1,
-      toolJournal: () => journal,
-    });
+    mockHeadless.mockResolvedValueOnce(headlessHandle(() => journal));
     const error = Object.assign(nestedContextOverflow(), { code: 'WRAPPED' });
     const callTool = jest.spyOn(mockSession, 'callTool');
     if (rejected) callTool.mockRejectedValueOnce(error);

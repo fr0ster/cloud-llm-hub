@@ -1,7 +1,7 @@
 ---
 kind: profile
 description: "Verifies the coordinator's cited claims against the specified SAP journal calls, RAG journal calls, or source records."
-tools: read-only
+tools: { allow: [submit_verdict, ReadResource, ListResources, rag_search, rag_read, collection_records, collections_list] }
 result: verdict
 name: checker
 ---

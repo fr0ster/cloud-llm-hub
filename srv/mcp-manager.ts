@@ -512,6 +512,8 @@ function callSessionStateTool(
       logger: loggerAdapter,
       readBuffer: p.readBuffer,
     },
+    exposition: p.exposition,
+    channel: 'mcp-agent',
     // What this caller's direct calls pass, writes included.
     policy: {
       allowed: scriptAllowedToolNames(

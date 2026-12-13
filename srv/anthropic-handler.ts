@@ -26,7 +26,7 @@ import {
   clientRunFailure,
   contextExceededMessage,
   failureMessage,
-  mergeStreamUsage,
+  mergeUsageSnapshot,
   runContextOverflow,
 } from './lib/llm-failure';
 import { awaitModelCatalog } from './lib/model-catalog';
@@ -1029,7 +1029,10 @@ async function serveMessages(
                 if (chunk.ok && !chunk.value.status && chunk.value.content)
                   accumulatedContent += chunk.value.content;
                 if (chunk.ok && chunk.value.usage)
-                  spentUsage = mergeStreamUsage(spentUsage, chunk.value.usage);
+                  spentUsage = mergeUsageSnapshot(
+                    spentUsage,
+                    chunk.value.usage,
+                  );
                 if (measurement && chunk.ok) {
                   if (!deliveredContent && /\S/.test(chunk.value.content ?? ''))
                     deliveredContent = true;

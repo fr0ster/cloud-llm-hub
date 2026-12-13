@@ -389,11 +389,12 @@ export function reliableLlm(inner: ILlm): ILlm {
                     return;
                   }
                   if (result.value.usage) {
-                    spent = mergeStreamUsage(spent, result.value.usage);
-                    observer?.preview?.(
-                      call,
-                      attributeTokenUsage(spent, model),
-                    );
+                    spent = addTokenUsage(spent, result.value.usage);
+                    if (spent)
+                      observer?.preview?.(
+                        call,
+                        attributeTokenUsage(spent, model),
+                      );
                   }
                   yield result;
                 }
@@ -444,10 +445,10 @@ export function failureMessage(error: unknown): string {
 }
 
 /**
- * Merge split or cumulative snapshots of the same usage. Input and its cache
- * counters are one observation, independent of how much output was reported.
+ * Merge request/task usage snapshots, not provider stream chunks. Input and
+ * its cache counters are one observation, independent of reported output.
  */
-export function mergeStreamUsage(
+export function mergeUsageSnapshot(
   previous: TokenUsage | undefined,
   next: TokenUsage,
 ): TokenUsage {

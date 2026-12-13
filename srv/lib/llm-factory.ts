@@ -18,6 +18,7 @@ import {
 } from '@mcp-abap-adt/anthropic-llm';
 import { DeepSeekProvider } from '@mcp-abap-adt/deepseek-llm';
 import {
+  addTokenUsage,
   findThrottled,
   type ILlm,
   type IThrottleStrategy,
@@ -53,7 +54,6 @@ import {
 } from './deploy-role-config';
 import {
   anthropicStreamCode,
-  mergeStreamUsage,
   reliableLlm,
   reportLlmSpend,
   reportUsageFreeLlmAttempt,
@@ -146,7 +146,7 @@ export class HubAnthropicProvider extends AnthropicProvider {
           if (!contentStarted) {
             let spent: LLMResponse['usage'];
             for (const chunk of held) {
-              if (chunk.usage) spent = mergeStreamUsage(spent, chunk.usage);
+              if (chunk.usage) spent = addTokenUsage(spent, chunk.usage);
             }
             if (spent) reportLlmSpend(spent, options?.model ?? this.model);
           }

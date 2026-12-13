@@ -22,6 +22,11 @@ import {
   type PersistentResource,
   type ResourcePersistence,
 } from './resource-persistence';
+import {
+  type CatalogueResolver,
+  executorToolResources,
+  toolCataloguePrefix,
+} from './tool-catalogue-resources';
 
 /** The local .env is loaded without overriding environment; launch flags win. */
 export function resourceMaxMb(
@@ -63,6 +68,11 @@ const scopes: readonly ResourceScopeInfo[] = [
       'Scripts shared by all identified hub users; only administrators may write or discard them.',
     kinds: ['script'],
   },
+  {
+    name: 'tools',
+    description: 'Read-only executor tool catalogue.',
+    kinds: [],
+  },
 ];
 
 function referenceOf({
@@ -87,7 +97,8 @@ function reaches(
   return (
     !!identity &&
     (record.scope === 'global' ||
-      (key !== undefined && record.ownerUserId === identity.userId))
+      ((key !== undefined || identity.sessionId !== undefined) &&
+        record.ownerUserId === identity.userId))
   );
 }
 
@@ -104,6 +115,7 @@ export class HubResourceStore implements IResourceStore {
   constructor(
     private readonly maxMegabytes = resourceMaxMb(),
     private readonly createPersistence = createResourcePersistence,
+    private readonly catalogue: CatalogueResolver = executorToolResources,
   ) {
     this.maxBytes = resourceMaxBytes(maxMegabytes);
   }
@@ -168,12 +180,32 @@ export class HubResourceStore implements IResourceStore {
     return reference;
   }
 
+  private sessionRecords(key: SessionKey | undefined): ResourceRecord[] {
+    if (key !== undefined) return [...(this.sessions.get(key)?.values() ?? [])];
+    const caller = resourceIdentity(undefined);
+    if (!caller?.sessionId) return [];
+    return [...this.sessions].flatMap(([ownerKey, records]) => {
+      const owner = resourceIdentity(ownerKey);
+      return owner?.userId === caller.userId &&
+        owner.sessionId === caller.sessionId
+        ? [...records.values()]
+        : [];
+    });
+  }
+
   async read(
     key: SessionKey | undefined,
     uri: string,
   ): Promise<ResourceRecord | undefined> {
+    const identity = resourceIdentity(key);
+    if (uri.startsWith(toolCataloguePrefix))
+      return identity
+        ? (await this.catalogue(identity)).find((record) => record.uri === uri)
+        : undefined;
     const record =
-      key === undefined ? undefined : this.sessions.get(key)?.get(uri);
+      key === undefined
+        ? this.sessionRecords(key).find((record) => record.uri === uri)
+        : this.sessions.get(key)?.get(uri);
     if (record) return recordOf(record);
     if (!resourceIdentity(key)) return undefined;
     const saved = await this.persistent().read(uri);
@@ -183,9 +215,10 @@ export class HubResourceStore implements IResourceStore {
   async list(
     key: SessionKey | undefined,
   ): Promise<readonly ResourceReference[]> {
-    const records =
-      key === undefined ? [] : [...(this.sessions.get(key)?.values() ?? [])];
-    if (resourceIdentity(key)) {
+    const records = this.sessionRecords(key);
+    const identity = resourceIdentity(key);
+    if (identity) {
+      records.push(...(await this.catalogue(identity)));
       const saved = await this.persistent().list();
       for (const scope of ['user', 'global']) {
         for (const record of saved) {
@@ -198,7 +231,7 @@ export class HubResourceStore implements IResourceStore {
   }
 
   async discard(key: SessionKey | undefined, uri: string): Promise<boolean> {
-    if (key === undefined) return false;
+    if (key === undefined || uri.startsWith(toolCataloguePrefix)) return false;
     if (this.sessions.get(key)?.delete(uri)) return true;
     if (!resourceIdentity(key)) return false;
     const saved = await this.persistent().read(uri);

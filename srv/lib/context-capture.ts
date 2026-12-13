@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import type { ILlm, LlmUsage, Message } from '@mcp-abap-adt/llm-agent';
+import { addTokenUsage } from '@mcp-abap-adt/llm-agent';
 import cds from '@sap/cds';
 import { parseContextCapture } from '../agent-config';
 import { getRequestSessionId, getRequestUserId } from '../request-session';
@@ -218,6 +219,12 @@ export function captureLlm(
             ...(typeof usage?.reasoningTokens === 'number'
               ? { reasoningTokens: usage.reasoningTokens }
               : {}),
+            ...(typeof usage?.cachedInputTokens === 'number'
+              ? { cachedTokens: usage.cachedInputTokens }
+              : {}),
+            ...(typeof usage?.cacheCreationInputTokens === 'number'
+              ? { cacheCreationTokens: usage.cacheCreationInputTokens }
+              : {}),
           }),
         );
       } catch {
@@ -280,6 +287,7 @@ export function captureLlm(
           inputTokens: usage?.promptTokens ?? null,
           outputTokens: usage?.completionTokens ?? null,
           cachedTokens: usage?.cachedInputTokens ?? null,
+          cacheCreationTokens: usage?.cacheCreationInputTokens ?? null,
           durationMs: performance.now() - started,
           ok: error === null,
           error,
@@ -334,7 +342,8 @@ export function captureLlm(
           try {
             for await (const result of target.streamChat(...args)) {
               if (result.ok) {
-                if (result.value.usage) usage = result.value.usage;
+                if (result.value.usage)
+                  usage = addTokenUsage(usage, result.value.usage);
                 if (mode === 'full') {
                   response.content += result.value.content;
                   for (const call of result.value.toolCalls ?? []) {

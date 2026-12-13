@@ -7,6 +7,7 @@ import type {
   Result,
   TrustMap,
   WorkerProfile,
+  WorkerToolPolicy,
 } from '@mcp-abap-adt/llm-agent';
 import {
   currentProfileTools,
@@ -32,7 +33,10 @@ import { runWithTrustResolver, type TrustResolver } from './trust-resolver';
 export interface AgentProfileRunnerHost {
   trustResolver?(): TrustResolver;
   prepareTools?(role: string, options?: CallOptions): Promise<void>;
-  plannerKnowledgeTools?(): string[];
+  planAuthorPolicy?(
+    mode: 'create' | 'revise',
+    options?: CallOptions,
+  ): Promise<WorkerToolPolicy>;
   acceptsPolicyName?: (name: string) => boolean;
   catalogue(role?: string): readonly RegisteredProfileTool[];
   grants(role?: string): ReadonlySet<string>;
@@ -203,24 +207,16 @@ export class AgentProfileRunner implements IAgentProfileRunner {
   ): Promise<Result<ISmartAgent, AgentProfileError>> {
     try {
       options?.signal?.throwIfAborted();
-      if (!this.host.buildPlanAuthor)
+      if (!this.host.buildPlanAuthor || !this.host.planAuthorPolicy)
         throw new Error('Plan author unavailable');
-      await this.host.prepareTools?.('planner', options);
+      const policy = await this.host.planAuthorPolicy(input.mode, options);
       const scope = this.bind({
         name: 'planner-author',
         trust: input.trust,
         description: '',
         systemPrompt: input.systemPrompt,
         result: 'report',
-        tools: {
-          allow: [
-            ...(this.host.plannerKnowledgeTools?.() ?? []),
-            'rag_search',
-            'rag_read',
-            'collection_records',
-            'collections_list',
-          ],
-        },
+        tools: policy,
       });
       const build = this.host.buildPlanAuthor;
       const agent = await scope(() => build(input, options));
