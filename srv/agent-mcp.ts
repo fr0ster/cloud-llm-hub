@@ -98,10 +98,6 @@ import {
   registerRagMcpTools,
   ragTextResult as textResult,
 } from './agent-mcp-rag';
-import {
-  buildConnectionForDestination,
-  dumpScopeForConnection,
-} from './lib/background-connection';
 import { lookupDialogue } from './lib/dialogue-sessions';
 import { getDialogueStoreBackend } from './lib/dialogue-store';
 import type { ExpositionLevel } from './lib/exposition';
@@ -220,8 +216,6 @@ async function priorStepJournal(session: LongSession, destination: string) {
  * set, this route counts against the shared door instead and the semaphore is
  * not taken — two caps on one resource would each be wrong about the other.
  */
-export { buildConnectionForDestination } from './lib/background-connection';
-
 const EXEC_STEP_MAX_CONCURRENCY = 2;
 const execStepSemaphore = new Semaphore(EXEC_STEP_MAX_CONCURRENCY);
 
@@ -607,30 +601,24 @@ async function executeStepRun(
 
     let dumpScope: DumpScope | undefined;
     let notice: string | undefined;
-    if (longSession) {
-      let refusal = '';
-      const response = {
-        writeHead() {},
-        end(body?: string) {
-          refusal = body ?? '';
-        },
-        setHeader() {},
-      } as unknown as Response;
-      const acquired = await acquireSessionConnection(
-        longSession,
-        req,
-        response,
-        targetDestination,
-      );
-      if (acquired.handled) return textResult(refusal, true);
-      connection = acquired.connection;
-      dumpScope = acquired.dumpScope;
-      notice = acquired.notice;
-    } else {
-      const built = await buildConnectionForDestination(req, targetDestination);
-      connection = built.connection;
-      dumpScope = dumpScopeForConnection(built, userId);
-    }
+    let refusal = '';
+    const response = {
+      writeHead() {},
+      end(body?: string) {
+        refusal = body ?? '';
+      },
+      setHeader() {},
+    } as unknown as Response;
+    const acquired = await acquireSessionConnection(
+      longSession,
+      req,
+      response,
+      targetDestination,
+    );
+    if (acquired.handled) return textResult(refusal, true);
+    connection = acquired.connection;
+    dumpScope = acquired.dumpScope;
+    notice = acquired.notice;
 
     const usage = usageRuntime()
       ?.forSession({

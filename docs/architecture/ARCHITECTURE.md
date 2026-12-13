@@ -548,7 +548,7 @@ sequenceDiagram
     Hub->>Hub: Authenticate and require an MCP tool role
     Hub->>Agent: Dispatch JSON-RPC through the SDK transport
     opt execute_step
-        Agent->>Agent: Resolve the destination and request or hub session
+        Agent->>Agent: Resolve the hub session (SESSION_REQUIRED without one) and its destination
         Agent->>SAP: Acquire the authenticated SAP connection
         Agent->>SAP: Execute ABAP tools through HandlerExporter
     end
@@ -568,7 +568,7 @@ master system, and other request context around execution.
 Each step tool search asks `ToolQueryAnalyzer` to translate and classify its query and identify ordered SAP system action subtasks with independent read/write flags. The analyzer uses one classifier-model call and the full user and assistant messages supplied as context. A missing or malformed subtask list falls back to one subtask with the translated text and step write flag. Matching queries can share valid or pending analysis when the context and quota scope also match. A confident negative suppresses SAP tool and skill retrieval results for that search, retaining permitted session state tools for a scoped worker. Short queries, uncertain results, errors and cancellation keep tools. Hard mode, delegated `execute_step` and `LLM_AGENT_TOOL_GATE=off` bypass the gate and still use the translation. Analysis waits for completion or caller cancellation. For each subtask, RAG independently retrieves reader/writer seeds (defaults 2/1), applies the existing step-kind selection, including permitted object clusters and companions, and merges the tool names in first-occurrence order. Skills are searched once on the whole translated step. The tool-rag info log records subtasks and their selected tool names. Workers keep their initial selection throughout the tool loop; FindTools provides explicit recovery with its existing whole-query ranked search. The coordinator configuration is unchanged.
 
 
-> This is the flow through the **primary** agent surfaces — `/mcp/agent/stream/http` (`execute_step`), `/v1/chat/completions`, `/v1/messages`. The two `/v1/*` handlers build their per-request connection via `establishRequestConnection` (`request-connection.ts`); `/mcp/agent/stream/http` builds its own via `buildConnectionForDestination` in `lib/background-connection.ts`. All three then call `getSmartAgent` directly, enter the per-request ALS scope through `runWithRequestConnection` (exported from `agent-manager.ts`), then the chat surfaces converge on the selected chat coordinator shown in Step 4, and `execute_step` on its executor (Step 4 explains why).
+> This is the flow through the **primary** agent surfaces — `/mcp/agent/stream/http` (`execute_step`), `/v1/chat/completions`, `/v1/messages`. The two `/v1/*` handlers build their per-request connection via `establishRequestConnection` (`request-connection.ts`); `/mcp/agent/stream/http` takes the hub session's connection via `acquireSessionConnection` (`lib/session-connection.ts`). All three then call `getSmartAgent` directly, enter the per-request ALS scope through `runWithRequestConnection` (exported from `agent-manager.ts`), then the chat surfaces converge on the selected chat coordinator shown in Step 4, and `execute_step` on its executor (Step 4 explains why).
 
 #### Step 1 — Connection + Agent Handle
 
@@ -580,7 +580,7 @@ sequenceDiagram
     participant Mgr as agent-manager.ts
 
     Client->>Handler: POST /v1/chat/completions |<br/>/v1/messages | /mcp/agent/stream/http
-    Handler->>Conn: establishRequestConnection (/v1/*) |<br/>buildConnectionForDestination (/mcp/agent)
+    Handler->>Conn: establishRequestConnection (/v1/*) |<br/>acquireSessionConnection (/mcp/agent)
     Conn-->>Handler: per-request AbapConnection (from x-sap-* headers)
     Handler->>Mgr: getSmartAgent(model?, destination?)
     Mgr-->>Handler: SmartAgentHandle (per-destination, cached)
@@ -950,7 +950,7 @@ graph TB
         ES["env-setup.ts"]
         DR2["destinationResolver.ts"]
         RC["request-connection.ts<br/>establishRequestConnection<br/>(/v1/chat/completions, /v1/messages)"]
-        AM["agent-mcp.ts<br/>buildConnectionForDestination<br/>(/mcp/agent/stream/http)"]
+        AM["agent-mcp.ts<br/>acquireSessionConnection<br/>(/mcp/agent/stream/http)"]
     end
 
     ENV -->|LLM_AGENT_*| AC2

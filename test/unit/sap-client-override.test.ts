@@ -3,7 +3,7 @@
  * the request's `x-sap-client` wins over the destination's `sap-client`, which
  * applies when no header is sent. Checked on each channel's config path:
  * - /v1/chat/completions and /v1/messages — `establishRequestConnection`;
- * - execute_step — `buildConnectionForDestination` (agent-mcp.ts).
+ * - dialogue sessions — `buildConnectionForDestination` (lib/background-connection.ts).
  * Each path also refuses an unknown `x-sap-system-type` before building a
  * connection.
  */
@@ -45,7 +45,7 @@ jest.mock('../../srv/connections/connectionFactory', () => {
 });
 
 import express, { type Request, type Response } from 'express';
-import { buildConnectionForDestination } from '../../srv/agent-mcp';
+import { buildConnectionForDestination } from '../../srv/lib/background-connection';
 import { establishRequestConnection } from '../../srv/lib/request-connection';
 
 const creds = {
@@ -106,7 +106,7 @@ describe('/v1 channels — establishRequestConnection', () => {
   });
 });
 
-describe('execute_step — buildConnectionForDestination', () => {
+describe('dialogue sessions — buildConnectionForDestination', () => {
   it('x-sap-client overrides the destination client', async () => {
     const b = await buildConnectionForDestination(
       req({ ...creds, 'x-sap-client': '999' }),
