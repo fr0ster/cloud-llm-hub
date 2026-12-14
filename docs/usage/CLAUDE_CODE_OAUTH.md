@@ -68,8 +68,8 @@ Add a `headers` block next to `oauth`. Claude Code substitutes the `${...}` vari
 ```
 
 - Keep the variables as `${...}`: the file must hold no password.
-- `X-SAP-Client` is needed only if the destination does not set the client.
-- The hub ignores these headers for destinations with principal propagation, so one configuration serves both kinds.
+- `X-SAP-Client` is needed only if the destination does not set the client. It overrides the client of every destination you reach through this server, principal propagation included, so set it only when all those destinations use that client.
+- For destinations with principal propagation the hub ignores `X-SAP-Login` and `X-SAP-Password`, so one configuration serves both kinds.
 
 ## Step 4. OAuth client secret
 
@@ -93,11 +93,17 @@ With basic authentication, add the headers to the same `claude mcp add` command,
 
 The command creates or overwrites the entry in `.mcp.json`; if the server already exists, run `claude mcp remove hub-agent -s project` first. Afterwards add `authServerMetadataUrl` and `scopes` to the `oauth` block by hand: `claude mcp add` cannot set them.
 
-**Basic authentication only: configuration hash.** Claude Code stores the secret under a key computed from `type`, `url` and `headers`. `claude mcp add` computes it from the literal `${SAP_LOGIN}` strings, while sign-in computes it from the substituted values, so sign-in does not find the secret and XSUAA answers `Bad credentials`. After `claude mcp add`, set the SAP variables (step 6) and copy the secret entry with the script in [CLAUDE_CODE_AGENT_DIRECT.md, section 4](./CLAUDE_CODE_AGENT_DIRECT.md#4-pitfall-configuration-hash-and-client-secret), replacing the server name `sap-agent-direct` with `hub-agent`. Repeat this whenever the SAP user, password or any header changes. Without headers (principal propagation only) the pitfall does not apply.
+**Basic authentication only: configuration hash.** Claude Code stores the secret under a key computed from `type`, `url` and `headers`. `claude mcp add` computes it from the literal `${SAP_LOGIN}` strings, while sign-in computes it from the substituted values, so sign-in does not find the secret and XSUAA answers `Bad credentials`. After `claude mcp add`, set the SAP variables (step 6) and copy the secret entry with the script in [CLAUDE_CODE_AGENT_DIRECT.md, section 4](./CLAUDE_CODE_AGENT_DIRECT.md#4-pitfall-configuration-hash-and-client-secret), replacing the server name `sap-agent-direct` with `hub-agent`. Repeat the copy whenever the SAP user or password changes. If you change `url`, `type` or a literal header such as `X-SAP-Client`, the source hash changes too: repeat the whole of step 4 (remove the server, add it again with the secret, then copy). Without headers (principal propagation only) the pitfall does not apply.
 
 ## Step 5. Tool-call timeout (recommended)
 
-Claude Code abandons a tool call after about 60 s by default, and a hub step can take longer. Raise the client timeout in the project's `.claude/settings.json`:
+For an HTTP server, Claude Code abandons each request after 60 s by default, and a hub step can take longer. Raise the limit above 60000 ms, either for this server with a `timeout` field (milliseconds) in its `.mcp.json` entry, next to `url`:
+
+```json
+      "timeout": 300000,
+```
+
+or for all servers with `MCP_TOOL_TIMEOUT`, in the project's `.claude/settings.json`:
 
 ```json
 { "env": { "MCP_TOOL_TIMEOUT": "300000" } }
@@ -137,7 +143,7 @@ If you change `scopes`, use **Re-authenticate**: the stored token carries the ol
 
 - `MCP_Developer` lets the hub write to SAP, and the hub runs its SAP tools itself without asking Claude Code for permission. Grant and request `MCP_Developer` only to users who change SAP objects; everyone else uses `MCP_Reader`, which the hub enforces on every tool call.
 - The OAuth client secret lives only in Claude Code's `.credentials.json`. Never copy or commit that file or its `.bak-*` copies.
-- *Basic authentication:* the SAP user and password live only in the env file and the environment; `.mcp.json` holds only `${...}`. If the password leaked, change it in SAP, update the env file and repeat the hash step of step 4.
+- *Basic authentication:* the SAP user and password live only in the env file and the environment; `.mcp.json` holds only `${...}`. If the password leaked, change it in SAP, update the env file and repeat the copy at the end of step 4.
 - Never type tokens or passwords into the chat: everything in the chat is kept in the session log.
 - If the client secret leaked: delete the service key (`cf delete-service-key`), create a new one (`cf create-service-key`) and repeat step 4.
 
@@ -148,13 +154,14 @@ If you change `scopes`, use **Re-authenticate**: the stored token carries the ol
 | `invalid_scope: … is invalid` at sign-in | `scopes` lists a scope your role collection lacks | remove it (only `MCP_Reader`, `MCP_Developer`), then step 7 |
 | `invalid_scope: email` | `scope` instead of `scopes` | rename the field |
 | `Bad credentials` after sign-in | no client secret stored, `CLAUDE_CONFIG_DIR` differs from step 4, or (basic authentication) the secret sits under the unexpanded hash | step 4 with the same `CLAUDE_CONFIG_DIR`, including the hash step |
-| `needs authentication` after changing the SAP password or a header | the configuration hash changed | the hash step of step 4, then step 7 |
+| `needs authentication` after changing the SAP user or password | the configuration hash changed | the copy at the end of step 4, then step 7 |
+| `needs authentication` or `no secret under …` after changing `url` or a header | the source hash changed too | the whole of step 4, then step 7 |
 | Every hub call fails with an authorization error | the sign-in expired | `/mcp` → `hub-agent` → Authenticate |
 | 403 from the hub | the user lacks `MCP_Reader` or `MCP_Developer` | assign the role collection in the BTP cockpit, then Re-authenticate |
 | The browser does not return to Claude Code | the callback port is taken | free the port or pick another one in `callbackPort` and `claude mcp add`, then sign in again |
 | Redirect URI error in the browser | `http://localhost:<port>/callback` not allowed for the client | adjust `redirect-uris` in `xs-security.json` |
 | `hub-agent` missing from `/mcp` | Claude Code started outside the project root, or the project server was rejected in step 6 | `claude mcp reset-project-choices`, then start again |
-| Calls break off after about 60 s | `MCP_TOOL_TIMEOUT` not set | step 5 |
+| Calls break off after about 60 s | neither the server `timeout` nor `MCP_TOOL_TIMEOUT` is above 60000 | step 5 |
 | `requires your SAP username and password` | the destination uses basic authentication, and the headers are missing or empty | add the headers (step 3), set the variables (step 6) |
 | `Bad credentials` from SAP | wrong SAP user or password, locked user, wrong client | check the env file and `X-SAP-Client` |
 | 404 from the hub | the hub is restarting (deployment) | wait and retry |
