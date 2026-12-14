@@ -52,6 +52,8 @@ Put `.mcp.json` in the root of the project you start Claude Code from:
 
 ## Step 4. OAuth client secret
 
+If you use several Claude accounts, set `CLAUDE_CONFIG_DIR` before this step and keep the same value when you start `claude` and sign in (steps 6–7): Claude Code reads the secret only from that directory, and it does not read `MCP_CLIENT_SECRET` again at sign-in.
+
 The secret is in the service key (`credentials.clientsecret`). Pass it once to `claude mcp add`; Claude Code keeps it in its `.credentials.json` (in `CLAUDE_CONFIG_DIR`, by default `~/.claude`). Never put it in `.mcp.json`, git or a chat.
 
 ```powershell
@@ -82,7 +84,7 @@ $env:MCP_TOOL_TIMEOUT = "300000"
 
 ## Step 6. Start Claude Code
 
-1. If you use several Claude accounts, set `CLAUDE_CONFIG_DIR` first.
+1. If you use several Claude accounts, set `CLAUDE_CONFIG_DIR` to the same value as in step 4.
 2. Start `claude` in the project root.
 3. When asked whether to use the project server `hub-agent` from `.mcp.json`, answer **Yes**.
 
@@ -116,7 +118,7 @@ If you change `scopes`, use **Re-authenticate**: the stored token carries the ol
 |---|---|---|
 | `invalid_scope: … is invalid` at sign-in | `scopes` lists a scope your role collection lacks | remove it (only `MCP_Reader`, `MCP_Developer`), then step 7 |
 | `invalid_scope: email` | `scope` instead of `scopes` | rename the field |
-| `Bad credentials` after sign-in | no client secret stored | step 4 |
+| `Bad credentials` after sign-in | no client secret stored, or `CLAUDE_CONFIG_DIR` differs from step 4 | step 4 with the same `CLAUDE_CONFIG_DIR` |
 | Every hub call fails with an authorization error | the sign-in expired | `/mcp` → `hub-agent` → Authenticate |
 | 403 from the hub | the user lacks `MCP_Reader` or `MCP_Developer` | assign the role collection in the BTP cockpit, then Re-authenticate |
 | The browser does not return to Claude Code | the callback port is taken | free the port or pick another one in `callbackPort` and `claude mcp add`, then sign in again |
