@@ -361,6 +361,9 @@ jest.mock('../../srv/collection-ids', (): object => ({
 jest.mock('../../srv/lib/session-connection-pool', (): object => ({
   SessionConnectionFactory: class {
     exposition = [];
+    withAbapGitRemote<T>(_remote: object | undefined, run: () => T): T {
+      return run();
+    }
     environment() {
       return [];
     }

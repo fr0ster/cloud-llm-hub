@@ -15,7 +15,7 @@
  * What a script may call is fixed at its run's start: the hub opens a policy
  * scope around the RunScript dispatch, and the strategy's `admit` (read by
  * the library at the run's start) closes over that scope's snapshot. Both
- * agent and plain MCP scripts reach only what their caller's direct calls pass.
+ * agent scripts reach only what their caller's direct calls pass.
  * An agent's script also reaches the hub and external tools of its worker's
  * client (script-embedder-tools.ts), through that client's own gates.
  */
@@ -39,10 +39,7 @@ import { return_error } from '@mcp-abap-adt/lib/utils';
 import { z } from 'zod';
 import type { ToolDocInput } from '../agent-manager';
 import { freshConnectionOf } from '../connections/fresh-connections';
-import {
-  getRagCallerIdentity,
-  type RagCallerIdentity,
-} from '../request-session';
+import { getRagCallerIdentity } from '../request-session';
 import {
   isToolDenied,
   restrictionExporterOptions,
@@ -155,13 +152,10 @@ export interface StateCall {
   context: HandlerContext;
   policy: ScriptPolicy;
   exposition?: ExpositionLevel[];
-  channel?: RagCallerIdentity['channel'];
 }
 
 /**
- * The tools a binding's scripts reach, before the policy: the same on every
- * channel, as one hub session's binding serves its agents and its plain MCP
- * calls alike.
+ * The tools a binding's scripts can reach before the caller's policy is applied.
  */
 export function bindingExporterOptions(): HandlerExporterOptions {
   return {
@@ -234,7 +228,7 @@ export async function callStateTool(
       userId: session.userId,
       sessionId: session.key,
       admin: getRagCallerIdentity().admin,
-      channel: call.channel ?? getRagCallerIdentity().channel,
+      channel: getRagCallerIdentity().channel,
       exposition: call.exposition,
       systemType,
     },
@@ -283,14 +277,14 @@ export async function callStateTool(
   );
 }
 
-/** A failed call as an answer, in the library's words (plain MCP answers it). */
+/** A failed call as an answer, in the library's words. */
 export function failureAnswer(error: unknown): ToolResultLike {
   return wireResult(return_error(error));
 }
 
 /**
  * The answer as an MCP client takes it: a `json` item as its text, as the
- * library's own registration does (plain MCP answers this result as is).
+ * library's own registration does.
  */
 function wireResult(result: ToolResultLike): ToolResultLike {
   const content = (result.content ?? []).map((item) => ({

@@ -294,7 +294,7 @@ List that same destination name in the desired comma-separated role variables: `
 
 ## SAP access restrictions
 
-The hub applies a single start-time policy across plain MCP, agent MCP, and scripts, for all users and destinations. It narrows the tools granted by roles and SAP authorization; it never adds permissions. Without settings, nothing is restricted.
+The hub applies a single start-time policy across agent tool execution and scripts, for all users and destinations. It narrows the tools granted by roles and SAP authorization; it never adds permissions. Without settings, nothing is restricted.
 
 | Environment variable | YAML key under `restrictions:` | Launch flag |
 |---|---|---|

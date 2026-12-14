@@ -16,42 +16,15 @@ function buildHeaders(config) {
     headers.Authorization = authHeader;
   }
 
-  const sap = config?.sap || {};
-  const mode =
-    sap.mode ||
-    (sap.destination ? 'destination' : sap.direct ? 'direct' : undefined) ||
-    undefined;
-  if (mode === 'destination') {
-    const name = sap.destination?.name || sap.destinationName;
-    if (name) headers['X-SAP-Destination'] = name;
-    const connectivityMode =
-      sap.destination?.connectivity?.mode ||
-      sap.connectivity?.mode ||
-      sap.connectivityMode;
-    if (connectivityMode) headers['X-SAP-Connectivity-Mode'] = connectivityMode;
-    const locationId =
-      sap.destination?.connectivity?.locationId ||
-      sap.connectivity?.locationId ||
-      sap.connectivityLocationId;
-    if (locationId) headers['X-SAP-Connectivity-Location-Id'] = locationId;
-  } else if (mode === 'direct') {
-    const direct = sap.direct || sap;
-    if (direct.url) headers['X-SAP-URL'] = direct.url;
-    if (direct.client) headers['X-SAP-Client'] = String(direct.client);
-    const authType = (direct.auth?.type || sap.authType || 'jwt').toLowerCase();
-    headers['X-SAP-Auth-Type'] = authType;
-    if (authType === 'jwt') {
-      const token =
-        direct.auth?.token || sap.token || sap.jwt || process.env.SAP_JWT_TOKEN;
-      if (token) headers['X-SAP-JWT-Token'] = token;
-    } else if (authType === 'basic') {
-      const username = direct.auth?.username || sap.username;
-      const password = direct.auth?.password || sap.password;
-      if (username) headers['X-SAP-Username'] = username;
-      if (password !== undefined) headers['X-SAP-Password'] = password;
-    }
-    if (direct.language) headers['X-SAP-Language'] = direct.language;
-  }
+  const sap = config?.sap;
+  const destination = sap?.destination?.name || sap?.destinationName;
+  if (destination) headers['X-SAP-Destination'] = destination;
+  const client = sap?.destination?.client;
+  if (client !== undefined) headers['X-SAP-Client'] = String(client);
+  const login = sap?.destination?.login;
+  if (login) headers['X-SAP-Login'] = login;
+  const password = sap?.destination?.password;
+  if (password !== undefined) headers['X-SAP-Password'] = password;
 
   if (config?.headers && typeof config.headers === 'object') {
     for (const [k, v] of Object.entries(config.headers)) {
@@ -138,31 +111,20 @@ async function run() {
     logResult('Health()', false, 'ERR', String(e.message || e));
   }
 
-  // SSE (Express)
-  try {
-    const res = await fetchWithTimeout(`${baseUrl}/mcp/stream/sse`, {
-      method: 'GET',
-      headers,
-    });
-    const ok = res.status === 200 || res.status === 401 || res.status === 403; // availability/auth
-    logResult('Stream SSE', ok, res.status, '');
-  } catch (e) {
-    logResult('Stream SSE', false, 'ERR', String(e.message || e));
-  }
-
   // Stream HTTP (Express)
   try {
-    const reqHeaders = { ...headers, 'Content-Type': 'application/json' };
-    if (cfg?.streamTimeoutMs) {
-      reqHeaders['X-MCP-Timeout'] = String(cfg.streamTimeoutMs);
-    }
+    const reqHeaders = {
+      ...headers,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    };
     const body = JSON.stringify({ jsonrpc: '2.0', id: 'ping', method: 'ping' });
-    const res = await fetchWithTimeout(`${baseUrl}/mcp/stream/http`, {
+    const res = await fetchWithTimeout(`${baseUrl}/mcp/agent/stream/http`, {
       method: 'POST',
       headers: reqHeaders,
       body,
     });
-    const ok = [200, 202, 204, 400, 401, 403, 502].includes(res.status);
+    const ok = res.ok;
     const text = await res.text();
     logResult('Stream HTTP', ok, res.status, text);
   } catch (e) {

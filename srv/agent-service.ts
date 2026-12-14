@@ -6,7 +6,7 @@
  * Architecture:
  * - SmartAgent orchestrates LLM + MCP + RAG pipeline
  * - LLM access via SAP AI Core (@sap-ai-sdk/orchestration)
- * - MCP tools via self-loop to /mcp/stream/http
+ * - ABAP tools via the in-process MCP adapter
  */
 
 import cds, { type Request, type Service } from '@sap/cds';

@@ -17,35 +17,24 @@ export interface McpDestinationRefusal {
 }
 
 /**
- * Only a call that names no system at all is refused here. A named
+ * Only a call that names no destination is refused here. A named
  * destination is left to destination resolution: the discovery list keeps
  * OnPremise + BasicAuthentication only, while resolution also serves OAuth2
- * and Internet destinations. If the named one fails, the call reports which
- * destination failed (see {@link mcpDestinationFailureMessage}).
+ * and Internet destinations.
  *
  * @param named - the call names a destination (header or tool argument)
- * @param direct - the call names the system itself (`x-sap-url`), no destination
  * @param available - SAP destinations the subaccount has
  * @returns why the call is refused, or null to let it through
  */
 export function mcpDestinationRefusal(
   named: boolean,
-  direct: boolean,
   available: readonly string[],
 ): McpDestinationRefusal | null {
-  if (direct || named || available.length > 0) return null;
+  if (named || available.length > 0) return null;
   return {
     reason: 'no_destinations',
     message: `No SAP destinations are configured in this BTP subaccount — MCP tools are unavailable. ${HOW_TO_FIX}`,
   };
-}
-
-/** The message for a call whose destination failed while it ran. */
-export function mcpDestinationFailureMessage(
-  destination: string,
-  detail: string,
-): string {
-  return `SAP destination "${destination}" failed: ${detail}. Check the destination in the BTP subaccount and the Cloud Connector (mapping, resources, connection state).`;
 }
 
 /** A JSON-RPC error response body. */

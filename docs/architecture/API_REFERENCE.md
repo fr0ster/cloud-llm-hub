@@ -370,92 +370,58 @@ curl -X POST -H "Authorization: Bearer <token>" \
 
 ---
 
-### 11. SSE Stream (disabled)
+### 11. Agent MCP
 
-**Endpoint:** `GET /mcp/stream/sse`
+**Endpoint** `POST /mcp/agent/stream/http`
 
-**Description:** SSE transport is currently disabled. Requests return `404`.
+The agent MCP accepts JSON-RPC 2.0 over Streamable HTTP. Authenticate with
+a hub Bearer token that grants `MCP_Reader` or `MCP_Developer`. Send
+`Content-Type: application/json` and `Accept: application/json, text/event-stream`.
+Use `tools/list` to discover the caller's available tools. Use
+`list_destinations` to discover SAP destinations and `execute_step` to run a task.
 
----
-
-### 12. Stream-HTTP
-
-**Endpoint:** `POST /mcp/stream/http`
-
-**Description:** Off by default: answers `404` `PLAIN_MCP_DISABLED` unless `LLM_AGENT_PLAIN_MCP=true`. The agent MCP (`/mcp/agent/stream/http`) is the default external channel. MCP Streamable HTTP. **One JSON-RPC message per HTTP request** — `srv/server.ts` reads the whole body and runs a single `JSON.parse`, so a body holding several objects is a parse error. Outside a hub session each request stands alone: a server and a transport of its own (`sessionIdGenerator: undefined`). Inside one (`x-clh-session`), every request runs on the session's own library instance and SAP connection, one after another, so locks, a batch and read envelopes last across the session's requests; the instance closes with the session. The SAP system is named by a destination (`x-sap-destination`); naming it by `x-sap-url` with its credentials needs `LLM_AGENT_DIRECT_SAP_CONNECTION=true`, else the request is refused with 403 `DIRECT_SAP_CONNECTION_DISABLED`. Responses stream back as SSE when the tool emits progress.
-
-**Authentication:** Required
-
-**Headers:**
-
-- `Authorization` (required) - Basic or Bearer token
-- `Content-Type: application/json` (required)
-- `Accept: application/json, text/event-stream` (required)
-- `X-SAP-Destination` (optional) - Destination name for destination mode
-- `X-SAP-URL` (optional) - Direct SAP URL for direct mode
-- `X-SAP-Client` (optional) - SAP client number
-- `X-SAP-Auth-Type` (optional) - `jwt` or `basic`
-- `X-SAP-JWT-Token` (optional) - SAP JWT token (for direct mode)
-
-**Request Body:**
-
-- Content-Type: `application/json`
-- Exactly one JSON-RPC 2.0 request object
-
-**Response:**
-
-- `application/json` for a plain result, or `text/event-stream` when the server
-  streams progress — hence the required `Accept` above
-- One JSON-RPC 2.0 response per request
-
-**Status Codes:**
-
-- `200 OK` - Stream started successfully
-- `401 Unauthorized` - Missing or invalid authentication
-- `403 Forbidden` - Insufficient permissions
-- `502 Bad Gateway` - MCP server connection failed
-
-**Example:**
+Open a [hub session](#long-sessions) before calling `execute_step`, even for one
+step. Use the key owned by the authenticated caller in `x-clh-session` or in
+the tool's `session` argument. The HTTP transport is stateless and issues no
+`Mcp-Session-Id`. A hub session can also be opened with `POST /v1/session`.
 
 ```bash
-# One JSON-RPC message per request — the server reads the whole body and runs a
-# single JSON.parse (srv/server.ts), so two objects in one body is a parse error.
-curl -X POST \
-     -H "Authorization: Basic YWxpY2U6" \
-     -H "Content-Type: application/json" \
-     -H "Accept: application/json, text/event-stream" \
-     -H "X-SAP-Destination: SAP_DEV_DEST" \
-     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
-     http://localhost:4004/mcp/stream/http
+agent_mcp() {
+  curl -fsS "$BASE_URL/mcp/agent/stream/http" \
+    -H "Authorization: Bearer $JWT" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "X-SAP-Destination: $SAP_DESTINATION" "$@"
+}
 
-curl -X POST \
-     -H "Authorization: Basic YWxpY2U6" \
-     -H "Content-Type: application/json" \
-     -H "Accept: application/json, text/event-stream" \
-     -H "X-SAP-Destination: SAP_DEV_DEST" \
-     -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"GetObjectList","arguments":{"objectType":"CLAS"}}}' \
-     http://localhost:4004/mcp/stream/http
+(
+  SESSION=$(agent_mcp \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session_open","arguments":{}}}' |
+    jq -er '.result.content[0].text | fromjson | .session') || exit 1
+  close_session() {
+    agent_mcp -d "$(jq -nc --arg session "$SESSION" \
+      '{jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"session_close",arguments:{session:$session}}}')"
+  }
+  trap close_session EXIT
+  agent_mcp -H "x-clh-session: $SESSION" \
+    -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute_step","arguments":{"task":"Summarize the report Z_EXAMPLE."}}}'
+)
 ```
 
-**Response Format:**
+The session fixes the destination when it has one. Otherwise, `execute_step`
+uses its `destination` argument or falls back to `X-SAP-Destination`.
+JSON-RPC errors and tool results with `isError: true` can arrive with HTTP 200.
 
-```
-{"jsonrpc":"2.0","id":1,"result":{"tools":[...]}}
-{"jsonrpc":"2.0","id":2,"result":{"objects":[...]}}
-```
-
-**Session Management:**
-
-There is none. The transport is created with `sessionIdGenerator: undefined`
-(`srv/mcp-manager.ts`), i.e. stateless mode: the server issues no
-`Mcp-Session-Id` and expects none back. Each request builds its own MCP server
-from its own `x-sap-*` headers, so there is nothing to reset.
+Authentication failures return HTTP 401 or 403. When an unnamed step cannot
+find any configured destinations, the HTTP response is 503 with a JSON-RPC
+error carrying the request ID. Execution failures are reported in the tool
+result.
 
 ---
 
 ## SAP Connection Headers
 
-### Destination Mode (Recommended)
+### SAP BTP Destination
 
 **Header:** `X-SAP-Destination: <destination-name>`
 
@@ -468,20 +434,16 @@ from its own `x-sap-*` headers, so there is nothing to reset.
 - `OAuth2SAMLBearerAssertion` — Principal Propagation with user context
 - `NoAuthentication` — destination has no credentials; caller must provide `X-SAP-Login` and `X-SAP-Password` headers
 
-**Benefits:**
-
-- Centralized configuration
-- Automatic authentication handling
-- Cloud Connector support
-- No credentials in requests (except `NoAuthentication`)
-
-**Credential Override:** For any destination type, you can override authentication by providing `X-SAP-Login` and `X-SAP-Password` headers. This is useful for testing or when destination-configured credentials need to be replaced.
+On-premise destinations and `NoAuthentication` generally require the caller's
+`X-SAP-Login` and `X-SAP-Password`. A destination using principal propagation
+authenticates with the caller's Bearer token. When supported by destination
+authentication, both SAP credential headers override the configured credentials.
 
 ### Responsible person and master system
 
 For every system type, an explicit `x-sap-responsible` wins, followed by the logged-on SAP user from `/sap/bc/adt/core/http/systeminformation`, then uppercased `x-sap-login` if the endpoint has no user or is unavailable. The endpoint exists on ABAP Cloud and newer on-premise releases. Under principal propagation, `x-sap-login` is only a responsible hint, never an authentication credential. With no user, creates are refused with `system_context_missing`; send `x-sap-responsible` with an SAP user ID.
 
-Values are scoped to each request on all channels. `X-SAP-Master-System` overrides the system ID returned by the same probe; unknown master systems are omitted. The public ADT helper runs after a successful SAP connect using that same connection, once per authenticated session. A process-local LRU cache (1000 entries) includes unavailable answers and is keyed by destination or direct URL, SAP client, and authenticated principal. Principal-propagation entries expire at JWT `exp`; other entries default to eight hours, configurable through `SYSTEM_IDENTITY_CACHE_TTL_MS`. Transient errors are not cached. Control requests do not query SAP. Explicit responsible headers take precedence over cached identity. On-premise lookup failures fall back to headers; cloud failures retain retryable failure behavior. Creates without a responsible are refused before mutation.
+Values are scoped to each request on all channels. `X-SAP-Master-System` overrides the system ID returned by the same probe; unknown master systems are omitted. The public ADT helper runs after a successful SAP connect using that same connection, once per authenticated session. A process-local LRU cache (1000 entries) includes unavailable answers and is keyed by destination name, destination URL, SAP client, and authenticated principal. Principal-propagation entries expire at JWT `exp`; other entries default to eight hours, configurable through `SYSTEM_IDENTITY_CACHE_TTL_MS`. Transient errors are not cached. Control requests do not query SAP. Explicit responsible headers take precedence over cached identity. On-premise lookup failures fall back to headers; cloud failures retain retryable failure behavior. Creates without a responsible are refused before mutation.
 
 ### System type
 
@@ -495,66 +457,10 @@ The kind is the first of:
 
 Values: `onprem`, `cloud`, `legacy` (an older on-premise system). Case-insensitive.
 
-- **An unknown value is refused**, never defaulted: `400` with `INVALID_SYSTEM_TYPE` on `/mcp/stream/http` and `/v1/*`, a tool error on `execute_step`. An unknown destination property fails that destination's resolution (`502`, naming the destination and the property).
-- **Nothing else decides it** — not the destination's `ProxyType`, not the authentication, not `X-SAP-URL`.
-
-What the kind changes:
-
-- **Raw MCP route:** which tools are listed (on-premise-only tools such as `CreateProgram`), — for a direct `X-SAP-URL` connection — the connector: `cloud` → `AdtCloudConnector`, otherwise `AdtOnPremConnector`.
-- **Agent channels** (`/v1/*`, `execute_step`): the value is checked and logged. Responsible resolution follows the same order on every channel.
-
-The SAP client follows the same precedence: `X-SAP-Client` overrides the destination's `sap-client`.
-
-**Example (standard destination):**
-
-```bash
-curl -H "Authorization: Bearer <token>" \
-     -H "X-SAP-Destination: SAP_PROD_DEST" \
-     https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http
-```
-
-**Example (NoAuthentication destination with credential headers):**
-
-```bash
-curl -X POST \
-     -H "Authorization: Bearer <token>" \
-     -H "X-SAP-Destination: SAP_NO_AUTH_DEST" \
-     -H "X-SAP-Login: MY_USER" \
-     -H "X-SAP-Password: MY_PASS" \
-     -H "Content-Type: application/json" \
-     https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http
-```
-
-### Direct Mode
-
-**Headers:**
-
-- `X-SAP-URL: <sap-url>` (required)
-- `X-SAP-Client: <client-number>` (required)
-- `X-SAP-Auth-Type: jwt|basic` (required)
-- `X-SAP-JWT-Token: <token>` (for JWT)
-- OR `X-SAP-Login: <username>` and `X-SAP-Password: <password>` (for Basic)
-- `X-SAP-System-Type: onprem|cloud|legacy` (optional, default `onprem`) — picks the connector. A direct connection to ABAP Cloud must send `cloud`.
-
-**Description:** Direct connection to SAP system without Destination service. The session is logged off when the request ends — after any open LOCK..UNLOCK chain has finished, also when the client disconnects.
-
-**Use Cases:**
-
-- Development
-- Testing
-- Local deployments
-
-**Example:**
-
-```bash
-curl -H "Authorization: Basic YWxpY2U6" \
-     -H "X-SAP-URL: https://sap.example.com" \
-     -H "X-SAP-Client: 200" \
-     -H "X-SAP-System-Type: cloud" \
-     -H "X-SAP-Auth-Type: jwt" \
-     -H "X-SAP-JWT-Token: <sap-jwt-token>" \
-     http://localhost:4004/mcp/stream/http
-```
+An invalid header returns `400 INVALID_SYSTEM_TYPE` on SAP-backed chat
+requests and a tool error on `execute_step`. Invalid destination metadata
+fails destination resolution. The system type selects the available ABAP
+handler variants. `X-SAP-Client` overrides the destination's `sap-client`.
 
 ### On-Premise Connectivity
 
@@ -753,10 +659,10 @@ The two credential refusals use the shape of every SAP credential failure:
 session and opens a new one; the chat history and session collections stay.
 
 **Agent MCP.** On `/mcp/agent/stream/http` the same session is reached through
-tools: `session_open({ destination? })` returns `{ session, ttlSeconds,
-destination }`, `execute_step({ session, task, destination?, worker? })` runs in it (a
-`destination` other than the session's is refused), and
-`session_close({ session })` closes it. Errors come back as tool errors with the
+tools. `session_open({ destination? })` returns `{ session, ttlSeconds,
+destination }` in the tool's text content. `execute_step({ task, destination?, worker?, session? })`
+requires the key in `x-clh-session` or `session` and uses the session's destination
+when set. Call `session_close({ session })` to close it. Errors come back as tool errors with the
 codes above.
 
 Agent MCP lists 26 tools: the fourteen RAG tools, `list_destinations`,
@@ -806,10 +712,9 @@ described above. For a multi-model tool result, use the entries in `usage.models
 
 **Session script and resource tools.** RunScript, GetScriptRun, StopScript,
 WriteResource, WriteScript, ReadResource, ListResources and DiscardResource
-require an open hub session. They do not change SAP themselves; a script run
-by RunScript changes SAP only through the tools its caller may call directly.
-WriteScript
-takes `{ "script": "return args.value;" }` and returns the script resource
+require an open hub session. RunScript applies the caller's role, profile and
+access restrictions to each SAP tool in the script catalogue, including the
+abapGit tools. WriteScript takes `{ "script": "return args.value;" }` and returns the script resource
 reference (`uri`, `kind: "script"`, `scope: "session"`, `mime_type`, `bytes`).
 Save a reusable program once and call RunScript with `script_uri` and `args`
 for subsequent runs. WriteResource remains available for transfer payloads,
@@ -830,9 +735,7 @@ whatever the query and get no card. FindTools does not contact SAP
 and cannot widen script permissions: an agent script may call exactly the
 tools its caller may call directly, writes included, on the destination's
 system type: SAP and session tools, the hub's tools and external and user MCP
-tools, each through the same checks as a direct call. A script of a plain MCP
-caller reaches the SAP and session tools only. This is an internal executor
-tool, not an additional public agent MCP endpoint.
+tools, each through the same checks as a direct call. FindTools runs inside the executor.
 
 Tool and worker usage is recorded on channel `mcp-agent` with the request trace
 and session identity.
@@ -969,8 +872,8 @@ session — the shape differs, since only the OpenAI and RAG envelopes carry a
 | `/v1/messages` | `{ type: 'error', error: { type: 'invalid_request_error', message } }` — no `code` field |
 | `/v1/rag/*` | `{ error: { message, code: 'session_closed' } }` — no `type` field |
 
-`execute_step` has no such path: it issues no cookie, so there is no session for
-it to close. The next request carrying the old cookie is given a new session.
+`execute_step` uses an explicit hub session key. Use `session_close` to close it.
+The next chat request carrying an expired cookie is given a new session.
 
 **Retention.** With `LLM_GATEKEEPER_MAX_RETAINED_SESSIONS` set, creating a
 session-scoped collection when every place is taken by something running is
@@ -1063,45 +966,11 @@ Cloud LLM Hub implements the Model Context Protocol (MCP) specification. All MCP
 
 - `tools/list` - List available MCP tools
 - `tools/call` - Call a specific MCP tool
-- `initialize` - Initialize MCP session
+- `initialize` - Negotiate the protocol version and capabilities
 - `ping` - Health check
 
-### MCP Tool Examples
-
-**Get Object List:**
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "method": "tools/call",
-  "params": {
-    "name": "GetObjectList",
-    "arguments": {
-      "objectType": "CLAS",
-      "package": "Z_MY_PACKAGE"
-    }
-  }
-}
-```
-
-**Get Object Details:**
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "tools/call",
-  "params": {
-    "name": "GetObjectDetails",
-    "arguments": {
-      "objectName": "Z_MY_CLASS"
-    }
-  }
-}
-```
-
-For the full list of available tools, see the ABAP ADT MCP server documentation for `@mcp-abap-adt/lib`.
+See the [session and tool call example](#11-agent-mcp) and the
+[MCP client configuration](../usage/MCP_CONNECTION.md).
 
 ---
 

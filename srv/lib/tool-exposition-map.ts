@@ -110,7 +110,7 @@ export function buildToolExpositionMap(
   return map;
 }
 
-/** The raw MCP server also provides the admission required by abapGit. */
+/** Role policy for the full library catalogue used to authorize script calls. */
 export function buildRawToolExpositionMap(
   cloudLocalExpositions: Record<string, string> = {},
 ): Map<string, ExpositionLevel> {

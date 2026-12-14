@@ -48,13 +48,12 @@ the native Anthropic or DeepSeek API) needs no AI Core entitlement at all.
 > (see Step 2), and every endpoint —
 > including `/v1/chat/completions` — works exactly as in Scenario A.
 >
-> Only when **no** provider is configured at all does the deployment fall back to MCP-proxy-only:
-> the raw tool surface still serves requests, the agent endpoints do not. That is a useful way to
+> A deployment without an LLM provider can expose health and destination diagnostics. Use it to
 > test SAP connectivity before any LLM decision has been made.
 
 ### SAP ABAP System
 
-- [ ] SAP system accessible from BTP (Cloud Connector for on-prem, or direct for cloud)
+- [ ] SAP system accessible from BTP (Cloud Connector for on-premise destinations or Internet proxy type for eligible systems)
 - [ ] BTP Destination configured pointing to the SAP system
 - [ ] System user or communication arrangement for RFC/ADT access
 - [ ] ICF service activated: `/sap/bc/adt` (ADT) — the only endpoint the runtime uses
@@ -97,7 +96,7 @@ cp docs/deployment/templates/mcp-sap-ai-core.mtaext.template .mtaext
 cp docs/deployment/templates/mcp-openai.mtaext.template .mtaext      # OpenAI-compatible
 cp docs/deployment/templates/mcp-anthropic.mtaext.template .mtaext   # native Anthropic
 
-# No SAP system yet (LLM chat only) / no LLM yet (MCP proxy only)
+# No SAP system yet (LLM chat only) / no LLM yet (diagnostics only)
 cp docs/deployment/templates/llm-only.mtaext.template .mtaext
 cp docs/deployment/templates/mcp-only.mtaext.template .mtaext
 ```
@@ -320,7 +319,7 @@ API Key: <your-xsuaa-jwt-token>
 Use the MCP endpoint directly:
 
 ```
-POST https://<SRV_URL>/mcp/stream/http
+POST https://<SRV_URL>/mcp/agent/stream/http
 Header: X-SAP-Destination: <destination-name>
 ```
 
@@ -334,8 +333,7 @@ What you get then depends on whether another provider is configured:
 - **External provider set** (`LLM_AGENT_PROVIDER` = `openai` | `anthropic` | `deepseek`, plus
   `LLM_AGENT_API_KEY` and `LLM_AGENT_BASE_URL`) — this is Scenario B. The agent and
   `/v1/chat/completions` work normally; no AI Core involved.
-- **No provider at all** — MCP-proxy-only mode. The raw tool surface works; the agent endpoints do
-  not. Fine for validating SAP connectivity first.
+- **No provider at all** — destination diagnostics only. Configure a provider for agent execution. Fine for validating SAP connectivity first.
 
 ### Add additional SAP destinations
 

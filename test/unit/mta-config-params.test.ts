@@ -41,7 +41,6 @@ const CARRIED = [
   'LLM_AGENT_SESSION_TTL_MS',
   'LLM_AGENT_SESSION_STORE',
   'LLM_AGENT_PLAIN_API',
-  'LLM_AGENT_PLAIN_MCP',
 ];
 
 it('every listed non-secret setting reaches cloud-llm-hub-srv', () => {

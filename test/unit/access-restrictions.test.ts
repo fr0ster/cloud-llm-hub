@@ -1,15 +1,13 @@
 import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
-import { HandlerExporter, type ToolArgs } from '@mcp-abap-adt/lib/handlers';
+import { HandlerExporter } from '@mcp-abap-adt/lib/handlers';
 import {
   type IRag,
   type RagResult,
   TextOnlyEmbedding,
 } from '@mcp-abap-adt/llm-agent';
-import express, { type Request } from 'express';
 import { z } from 'zod';
 
 jest.mock('../../srv/env-setup', () => ({}));
@@ -64,7 +62,6 @@ import { CLOUD_LOCAL_TOOL_EXPOSITIONS } from '../../srv/lib/cloud-local-tools';
 import { resolveExposition } from '../../srv/lib/exposition';
 import { loggerAdapter } from '../../srv/lib/logger';
 import { LongSessionRegistry } from '../../srv/lib/long-session';
-import { needsSapConnection } from '../../srv/lib/mcp-request';
 import { hubScriptRunOwner, killScriptRuns } from '../../srv/lib/script-runs';
 import { createEnvelopeOwner } from '../../srv/lib/session-read-buffers';
 import {
@@ -75,7 +72,6 @@ import {
 import { bindSystemIdentity } from '../../srv/lib/system-identity-cache';
 import { corpusHash } from '../../srv/lib/tool-corpus';
 import { buildRawToolExpositionMap } from '../../srv/lib/tool-exposition-map';
-import { createMCPServerForRequest } from '../../srv/mcp-manager';
 
 const io = jest
   .fn<
@@ -516,105 +512,6 @@ test('agent MCP lists only permitted tools and refuses direct and cloud-local ca
     exposition,
   );
   expect(io).not.toHaveBeenCalled();
-});
-
-test('a denied plain MCP call does not need to establish a SAP session', () => {
-  const call = (name: string) => ({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: { name, arguments: {} },
-  });
-  expect(needsSapConnection(call('GetClass'))).toBe(false);
-  expect(needsSapConnection(call('RunScript'))).toBe(false);
-  expect(needsSapConnection(call('WriteResource'))).toBe(false);
-  expect(needsSapConnection(call('WriteScript'))).toBe(false);
-  expect(needsSapConnection([call('GetClass'), call('DeleteClass')])).toBe(
-    false,
-  );
-  expect(needsSapConnection(call('GetProgram'))).toBe(true);
-  expect(needsSapConnection([call('GetClass'), call('GetProgram')])).toBe(true);
-});
-
-test('plain MCP lists only permitted tools and refuses denied actions and packages', async () => {
-  const request = Object.assign(Object.create(express.request) as Request, {
-    headers: {
-      'x-sap-destination': 'SAP',
-      'x-sap-login': 'ALICE',
-      'x-sap-password': 'secret',
-      'x-sap-client': '100',
-    },
-  });
-  const http = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const bound = await createMCPServerForRequest(request, {
-      establish: false,
-    });
-    try {
-      await bound.handle(
-        req,
-        res,
-        JSON.parse(Buffer.concat(chunks).toString()),
-      );
-    } finally {
-      await bound.cleanup();
-    }
-  });
-  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
-  try {
-    const address = http.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Missing HTTP address');
-    const post = async (method: string, name?: string, args: ToolArgs = {}) => {
-      const response = await fetch(`http://127.0.0.1:${address.port}`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method,
-          ...(name ? { params: { name, arguments: args } } : {}),
-        }),
-      });
-      return response.text();
-    };
-    const listed = z
-      .object({
-        result: z.object({ tools: z.array(z.object({ name: z.string() })) }),
-      })
-      .parse(JSON.parse(await post('tools/list')));
-    expect(
-      listed.result.tools.every((tool) => allowedToolNames().has(tool.name)),
-    ).toBe(true);
-    expect(listed.result.tools.map((tool) => tool.name)).toContain(
-      'GetProgram',
-    );
-    const refusal = z.object({
-      result: z.object({
-        isError: z.literal(true),
-        content: z.array(z.object({ text: z.string() })),
-      }),
-    });
-    for (const [name, args, reason] of [
-      ['GetClass', { class_name: 'ZTEST' }, 'access restrictions'],
-      ['CreateProgram', createArgs, 'package_not_allowed'],
-      ['GetTableContents', tableArgs, 'table_not_allowed'],
-    ] as const) {
-      const answer = refusal.parse(
-        JSON.parse(await post('tools/call', name, args)),
-      );
-      expect(
-        answer.result.content.map((item) => item.text).join('\n'),
-      ).toContain(reason);
-    }
-    expect(io).not.toHaveBeenCalled();
-  } finally {
-    await new Promise<void>((resolve) => http.close(() => resolve()));
-  }
 });
 
 test('read envelope recording checks the table before sending the read', async () => {

@@ -55,7 +55,7 @@ test('a developer script still reads the source in parts', (): void => {
   );
 });
 
-test('a reader on plain MCP may list and call the stateful tools', (): void => {
+test('reader scripts can reach permitted state tools', (): void => {
   const map = buildRawToolExpositionMap();
   const names = [...stateToolNames()];
   expect(names.sort()).toEqual([
@@ -68,7 +68,6 @@ test('a reader on plain MCP may list and call the stateful tools', (): void => {
     'WriteResource',
     'WriteScript',
   ]);
-  // Raw MCP authorizes without annotations.
   for (const name of names)
     expect(() =>
       assertToolAllowed(name, map.get(name), ['readonly', 'search']),
@@ -95,7 +94,7 @@ test('a reader on plain MCP may list and call the stateful tools', (): void => {
   }
 });
 
-test('a reader on plain MCP: its scripts reach nothing its direct calls cannot', (): void => {
+test('reader scripts can reach read tools and are refused execution tools', (): void => {
   const names = toolsOf(
     policyHandlerRegistry(['readonly', 'search', 'system']),
   ).map((tool) => tool.name);

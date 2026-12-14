@@ -3,7 +3,6 @@
 const fs = require('node:fs').promises;
 const path = require('node:path');
 const os = require('node:os');
-const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const https = require('node:https');
 const yaml = require('js-yaml');
@@ -42,12 +41,8 @@ function parseArgs(argv) {
       case '--connectivity-location-id':
         options.connectivityLocationId = argv[++i];
         break;
-      case '--sap-token':
-      case '--token':
-        options.sapToken = argv[++i];
-        break;
-      case '--sap-auth-type':
-        options.sapAuthType = argv[++i];
+      case '--sap-client':
+        options.sapClient = argv[++i];
         break;
       case '--sap-system-type':
         options.sapSystemType = argv[++i];
@@ -76,18 +71,6 @@ function parseArgs(argv) {
         break;
       case '--dry-run':
         options.dryRun = true;
-        break;
-      case '--force':
-        options.force = true;
-        break;
-      case '--service-key':
-        options.serviceKey = argv[++i];
-        break;
-      case '--browser':
-        options.browser = argv[++i];
-        break;
-      case '--sap-auth-script':
-        options.sapAuthScript = argv[++i];
         break;
       case '-h':
       case '--help':
@@ -126,7 +109,7 @@ function printHelp() {
   const entryName = path.basename(__filename);
   console.log(`Update MCP connection settings for Cline
 
-Default endpoint: /mcp/agent/stream/http. Plain MCP needs LLM_AGENT_PLAIN_MCP=true.
+Default endpoint: /mcp/agent/stream/http.
 
 Usage: node ${entryName} --connection <name> [options]
 
@@ -136,10 +119,6 @@ Options:
       --settings <path>      Path to cline_mcp_settings.json (defaults to the standard location)
       --env <path>           Path to the SAP .env file (defaults to submodules/mcp-abap-adt/.env or ./\\.env)
       --dry-run              Preview changes without writing the file
-      --force                Skip confirmations and warnings when possible
-      --service-key <path>   Refresh SAP JWT via sap-abap-auth-browser using the provided service key
-      --sap-auth-script <path>  Optional path to sap-abap-auth-browser.js (defaults to bundled/submodule copy)
-      --browser <name>       Pass --browser to sap-abap-auth-browser (chrome|edge|firefox|system|none)
 
   Destination usage:
     --destination-name <name>      Destination to reference via X-SAP-Destination header
@@ -153,14 +132,13 @@ Options:
       --mcp-password <value>     Password for MCP basic auth
       --mcp-token <value>        Token for MCP bearer authentication
 
-  SAP backend authentication (MCP proxy ➜ ABAP):
-      --sap-auth-type <type>     jwt | basic (defaults to .env or jwt)
+  SAP destination overrides
       --sap-system-type <type>   onprem | cloud | legacy → x-sap-system-type
                                  (defaults to SAP_SYSTEM_TYPE in .env; unset =
                                  the hub's default, onprem — never inferred)
       --sap-username <value>     SAP username for basic auth
       --sap-password <value>     SAP password for basic auth
-      --sap-token <value>        SAP JWT token (alias: --token)
+      --sap-client <value>       Override the SAP client for this connection
 
   -h, --help                 Show this help message
 `);
@@ -198,47 +176,6 @@ async function getDefaultEnvPath() {
   return submoduleEnv;
 }
 
-function getScriptDirectory() {
-  return __dirname;
-}
-
-async function resolveAuthScriptPath(scriptOverride) {
-  const candidates = [];
-
-  if (scriptOverride) {
-    candidates.push(scriptOverride);
-  }
-
-  const scriptDir = getScriptDirectory();
-  candidates.push(path.join(scriptDir, 'sap-abap-auth-browser.js'));
-  candidates.push(path.join(process.cwd(), 'sap-abap-auth-browser.js'));
-  candidates.push(
-    path.join(process.cwd(), 'tools', 'sap-abap-auth-browser.js'),
-  );
-  candidates.push(
-    path.join(
-      process.cwd(),
-      'submodules',
-      'mcp-abap-adt',
-      'tools',
-      'sap-abap-auth-browser.js',
-    ),
-  );
-
-  for (const candidate of candidates) {
-    const absolute = path.isAbsolute(candidate)
-      ? candidate
-      : path.resolve(process.cwd(), candidate);
-    if (await fileExists(absolute)) {
-      return { scriptPath: absolute, cwd: path.dirname(absolute) };
-    }
-  }
-
-  throw new Error(
-    'sap-abap-auth-browser.js not found. Provide --sap-auth-script <path> or copy the helper next to this script.',
-  );
-}
-
 async function readJsonFile(filePath) {
   try {
     const raw = await fs.readFile(filePath, 'utf8');
@@ -246,32 +183,6 @@ async function readJsonFile(filePath) {
   } catch (error) {
     throw new Error(`Failed to read ${filePath}: ${error.message}`);
   }
-}
-
-async function runServiceKeyAuth(options) {
-  const scriptInfo = await resolveAuthScriptPath(options.scriptOverride);
-  const serviceKeyPath = await ensureFile(options.serviceKey, 'Service key');
-
-  const args = [scriptInfo.scriptPath, 'auth', '--key', serviceKeyPath];
-  if (options.browser) {
-    args.push('--browser', options.browser);
-  }
-
-  await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, {
-      cwd: scriptInfo.cwd,
-      stdio: 'inherit',
-    });
-
-    child.on('error', reject);
-    child.on('exit', (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`sap-abap-auth-browser exited with code ${code}`));
-      }
-    });
-  });
 }
 
 async function writeJsonFile(filePath, data) {
@@ -287,16 +198,6 @@ async function fileExists(filePath) {
   } catch {
     return false;
   }
-}
-
-async function ensureFile(filePath, description) {
-  const absolutePath = path.isAbsolute(filePath)
-    ? filePath
-    : path.resolve(process.cwd(), filePath);
-  if (!(await fileExists(absolutePath))) {
-    throw new Error(`${description} not found: ${absolutePath}`);
-  }
-  return absolutePath;
 }
 
 async function readEnvFile(filePath) {
@@ -319,46 +220,6 @@ async function readEnvFile(filePath) {
     }
     throw new Error(`Failed to read .env (${filePath}): ${error.message}`);
   }
-}
-
-function decodeJwtPayload(token) {
-  const parts = token.split('.');
-  if (parts.length < 2) {
-    return undefined;
-  }
-  try {
-    const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-    const json = Buffer.from(padded, 'base64').toString('utf8');
-    return JSON.parse(json);
-  } catch {
-    return undefined;
-  }
-}
-
-function getJwtExpiration(token) {
-  const payload = decodeJwtPayload(token);
-  if (!payload || typeof payload.exp !== 'number') {
-    return undefined;
-  }
-  return payload.exp * 1000;
-}
-
-function formatTimestamp(ts) {
-  return new Date(ts).toISOString();
-}
-
-async function confirmPrompt(message) {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-  const answer = await new Promise((resolve) => {
-    rl.question(message, resolve);
-  });
-  rl.close();
-  const normalized = answer.trim().toLowerCase();
-  return normalized === 'y' || normalized === 'yes';
 }
 
 function getHeaderValue(headers, key) {
@@ -396,73 +257,30 @@ function setHeaderValue(headers, key, value, updated) {
 
 const SAP_SYSTEM_TYPES = ['onprem', 'cloud', 'legacy'];
 
-function applySapConfigToHeaders(headers, sapConfig, overrides) {
-  const updatedKeys = [];
-
-  setHeaderValue(headers, 'x-sap-url', sapConfig.SAP_URL, updatedKeys);
-  setHeaderValue(headers, 'x-sap-client', sapConfig.SAP_CLIENT, updatedKeys);
-
-  // The system type is DECLARED (flag, .env SAP_SYSTEM_TYPE, or the YAML
-  // template's systemType) — never inferred from the auth type. Unset leaves
-  // the hub's default, onprem.
-  const systemTypeSource = overrides.systemType ?? sapConfig.SAP_SYSTEM_TYPE;
-  const systemType = systemTypeSource
-    ? String(systemTypeSource).trim().toLowerCase()
-    : undefined;
-  if (systemType !== undefined && !SAP_SYSTEM_TYPES.includes(systemType)) {
+function applySapDestinationOverrides(headers, options) {
+  const { client, username, password } = options;
+  const systemType = options.systemType?.trim().toLowerCase();
+  if (systemType && !SAP_SYSTEM_TYPES.includes(systemType)) {
     throw new Error(
-      `Unsupported SAP system type "${systemTypeSource}". Use ${SAP_SYSTEM_TYPES.join(', ')}.`,
+      'Unsupported SAP system type "' +
+        options.systemType +
+        '". Use ' +
+        SAP_SYSTEM_TYPES.join(', ') +
+        '.',
     );
   }
-  setHeaderValue(headers, 'x-sap-system-type', systemType, updatedKeys);
-
-  const authTypeSource =
-    overrides.authType ??
-    sapConfig.SAP_AUTH_TYPE ??
-    getHeaderValue(headers, 'x-sap-auth-type') ??
-    'jwt';
-  const authType = authTypeSource.toLowerCase();
-
-  if (!['jwt', 'basic'].includes(authType)) {
+  if ((username || password) && !(username && password)) {
     throw new Error(
-      `Unsupported SAP authentication type "${authTypeSource}". Use jwt or basic.`,
+      'SAP Basic authentication requires both username and password.',
     );
   }
 
-  setHeaderValue(headers, 'x-sap-auth-type', authType, updatedKeys);
-
-  if (authType === 'jwt') {
-    const tokenSource = overrides.token ? 'arg' : 'env';
-    const token = overrides.token ?? sapConfig.SAP_JWT_TOKEN;
-    if (!token) {
-      throw new Error(
-        'JWT token not found. Provide --sap-token or add SAP_JWT_TOKEN to the .env file.',
-      );
-    }
-    setHeaderValue(headers, 'x-sap-jwt-token', token, updatedKeys);
-    setHeaderValue(headers, 'x-sap-login', undefined, updatedKeys);
-    // Older versions of this script wrote the login here; the hub never read it.
-    setHeaderValue(headers, 'x-sap-username', undefined, updatedKeys);
-    setHeaderValue(headers, 'x-sap-password', undefined, updatedKeys);
-    return { updated: updatedKeys, jwt: { value: token, source: tokenSource } };
-  }
-
-  const username = overrides.username ?? sapConfig.SAP_USERNAME;
-  const password = overrides.password ?? sapConfig.SAP_PASSWORD;
-  if (!username || !password) {
-    throw new Error(
-      'Basic auth requires both username and password. Provide --sap-username/--sap-password or set SAP_USERNAME/SAP_PASSWORD in the .env file.',
-    );
-  }
-
-  // `x-sap-login` is the header the hub and header-validator read
-  // (HEADER_SAP_LOGIN); the `x-sap-username` older versions wrote is removed.
-  setHeaderValue(headers, 'x-sap-login', username, updatedKeys);
-  setHeaderValue(headers, 'x-sap-username', undefined, updatedKeys);
-  setHeaderValue(headers, 'x-sap-password', password, updatedKeys);
-  setHeaderValue(headers, 'x-sap-jwt-token', undefined, updatedKeys);
-
-  return { updated: updatedKeys };
+  const updated = [];
+  setHeaderValue(headers, 'x-sap-client', client, updated);
+  setHeaderValue(headers, 'x-sap-system-type', systemType, updated);
+  setHeaderValue(headers, 'x-sap-login', username, updated);
+  setHeaderValue(headers, 'x-sap-password', password, updated);
+  return updated;
 }
 
 function applyMcpAuth(headers, options) {
@@ -605,61 +423,10 @@ async function main() {
   const defaultEnvPath = isStandalone ? null : await getDefaultEnvPath();
   const envPath = options.envPath ?? defaultEnvPath;
 
-  if (options.serviceKey) {
-    if (isStandalone) {
-      console.warn(
-        '⚠️  --service-key is not supported in standalone mode (requires repository structure). Use --sap-token instead.',
-      );
-    } else if (!updateSap) {
-      console.warn(
-        '⚠️  Ignoring --service-key because the update scope does not include SAP credentials.',
-      );
-    } else {
-      console.log('🔄  Running sap-abap-auth-browser to refresh the JWT...');
-      await runServiceKeyAuth({
-        serviceKey: options.serviceKey,
-        browser: options.browser,
-        scriptOverride: options.sapAuthScript,
-      });
-      console.log('✅  JWT updated using the provided service key.');
-      if (
-        options.envPath &&
-        defaultEnvPath &&
-        path.resolve(process.cwd(), envPath) !== defaultEnvPath
-      ) {
-        console.warn(
-          '⚠️  sap-abap-auth-browser refreshed the token in the submodule default .env. Pass the same --env path if you need a different file.',
-        );
-      }
-    }
-  }
-
-  const configPromise = readJsonFile(settingsPath);
-  const sapConfigPromise = updateSap
-    ? readEnvFile(envPath)
-    : Promise.resolve({});
   const [config, sapConfig] = await Promise.all([
-    configPromise,
-    sapConfigPromise,
+    readJsonFile(settingsPath),
+    updateSap && envPath ? readEnvFile(envPath) : {},
   ]);
-
-  if (updateSap && !options.destinationName) {
-    if (isStandalone) {
-      // In standalone mode, require explicit SAP credentials
-      if (!options.sapToken && !options.sapUsername) {
-        throw new Error(
-          'Standalone mode requires explicit SAP credentials. Provide --sap-token (or --sap-username/--sap-password for basic auth).',
-        );
-      }
-    } else {
-      const envFilePresent = envPath && (await fileExists(envPath));
-      if (!envFilePresent && !options.sapToken) {
-        console.warn(
-          `⚠️  .env file not found (${envPath}). Provide --sap-token or refresh the file via the authorization utility.`,
-        );
-      }
-    }
-  }
 
   if (!config.mcpServers) {
     throw new Error('Configuration file is missing the mcpServers section.');
@@ -677,41 +444,29 @@ async function main() {
 
   connection.headers = connection.headers ?? {};
   const updatedHeaders = [];
-  let jwt;
-
-  if (updateSap && options.destinationName) {
-    const destinationUpdated = applyDestinationHeaders(connection.headers, {
-      destinationName: options.destinationName,
-      connectivityMode: options.connectivityMode,
-      connectivityLocationId: options.connectivityLocationId,
-    });
-    updatedHeaders.push(...destinationUpdated);
-    // A destination states its own type (SAP_SYSTEM_TYPE); the header, which
-    // outranks it, is kept only when asked for with --sap-system-type.
-    const systemType = options.sapSystemType?.trim().toLowerCase();
-    if (systemType && !SAP_SYSTEM_TYPES.includes(systemType)) {
-      throw new Error(
-        `Unsupported SAP system type "${options.sapSystemType}". Use ${SAP_SYSTEM_TYPES.join(', ')}.`,
-      );
+  if (updateSap) {
+    const destinationName =
+      options.destinationName ??
+      getHeaderValue(connection.headers, 'x-sap-destination');
+    if (!destinationName?.trim()) {
+      throw new Error('Specify an SAP destination with --destination-name.');
     }
-    setHeaderValue(
-      connection.headers,
-      'x-sap-system-type',
-      systemType || undefined,
-      updatedHeaders,
+    removeLegacySapHeaders(connection.headers, updatedHeaders);
+    updatedHeaders.push(
+      ...applyDestinationHeaders(connection.headers, {
+        destinationName,
+        connectivityMode: options.connectivityMode,
+        connectivityLocationId: options.connectivityLocationId,
+      }),
     );
-  } else if (updateSap) {
-    const result = applySapConfigToHeaders(connection.headers, sapConfig, {
-      token: options.sapToken,
-      authType: options.sapAuthType,
-      systemType: options.sapSystemType,
-      username: options.sapUsername,
-      password: options.sapPassword,
-    });
-    updatedHeaders.push(...result.updated);
-    if (result.jwt) {
-      jwt = result.jwt;
-    }
+    updatedHeaders.push(
+      ...applySapDestinationOverrides(connection.headers, {
+        client: options.sapClient ?? sapConfig.SAP_CLIENT,
+        systemType: options.sapSystemType ?? sapConfig.SAP_SYSTEM_TYPE,
+        username: options.sapUsername,
+        password: options.sapPassword,
+      }),
+    );
   }
 
   if (updateMcp) {
@@ -723,24 +478,6 @@ async function main() {
       authHeader: options.mcpAuthHeader,
     });
     updatedHeaders.push(...mcpUpdated);
-  }
-
-  if (updateSap && jwt && jwt.source === 'env' && !options.force) {
-    const expiration = getJwtExpiration(jwt.value);
-    if (!expiration) {
-      console.warn('⚠️  Unable to determine SAP JWT expiration from .env.');
-    } else if (expiration <= Date.now()) {
-      console.warn(
-        `⚠️  SAP JWT from .env has already expired (exp: ${formatTimestamp(expiration)}).`,
-      );
-      const confirmed = await confirmPrompt('Continue with this token? [y/N] ');
-      if (!confirmed) {
-        console.log(
-          'Operation cancelled. Refresh the token or provide it via --sap-token.',
-        );
-        process.exit(0);
-      }
-    }
   }
 
   if (options.dryRun) {
@@ -788,48 +525,11 @@ function canonicalizeHeadersInPlace(headers) {
   Object.assign(headers, canonicalized);
 }
 
+const AGENT_MCP_ENDPOINT = '/mcp/agent/stream/http';
+
 const TEMPLATE_RENDERERS = {
-  'direct-basic': renderDirectBasicTemplate,
-  'direct-jwt': renderDirectJwtTemplate,
-  'cloud-internet': renderCloudInternetTemplate,
   'cloud-destination': renderCloudDestinationTemplate,
 };
-
-const TEMPLATE_ENDPOINT_SUFFIX = {
-  // Templates point at the agent MCP (`/mcp/agent/stream/http`): the plain MCP
-  // (`/mcp/stream/http`) answers only with LLM_AGENT_PLAIN_MCP=true. The SSE
-  // endpoint is disabled, so no template points there.
-  'direct-basic': '/mcp/agent/stream/http',
-  'direct-jwt': '/mcp/agent/stream/http',
-  'cloud-internet': '/mcp/agent/stream/http',
-  'cloud-destination': '/mcp/agent/stream/http',
-};
-
-const DEFAULT_ABAP_CLIENT = '210';
-
-const ABAP_URL_PATH = 'endpoints.abap';
-
-const TEMPLATE_ALIAS_HINTS = {
-  'direct-basic': {},
-  'direct-jwt': {
-    abap: ['sapAbapXsuaa', 'sapAbap'],
-  },
-  'cloud-internet': {
-    mcp: ['mcpXsuaa', 'mcpAuth'],
-    abap: ['sapAbap', 'abap'],
-  },
-  'cloud-destination': {
-    mcp: ['mcpXsuaa', 'mcpAuth'],
-  },
-};
-
-const TEMPLATE_TOKEN_REQUIREMENTS = {
-  'direct-basic': { mcp: false, abap: false },
-  'direct-jwt': { mcp: false, abap: true },
-  'cloud-internet': { mcp: true, abap: true },
-  'cloud-destination': { mcp: true, abap: false },
-};
-
 const TEMPLATE_NAMES = Object.keys(TEMPLATE_RENDERERS);
 
 function formatYamlScalar(value) {
@@ -971,217 +671,6 @@ function determineTokenAlias({
   return undefined;
 }
 
-function renderDirectBasicTemplate(options = {}) {
-  const endpoint =
-    options.mcpEndpoint || 'http://localhost:4004/mcp/agent/stream/http';
-  const abapUrl = options.abapUrl || 'https://my.sap.system.example.com';
-  const serviceKeysSection = options.serviceKeysSection || '';
-  const cfBlock = options.cfBlock || '';
-  const connectionNameLine = options.connectionName
-    ? `  name: ${options.connectionName}\n`
-    : '';
-  return `# Template: Direct SAP connection using basic authentication
-settingsPath: ~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json
-${cfBlock}${serviceKeysSection}mcpConnection:
-${connectionNameLine}  endpoint: ${endpoint}
-  definition:
-    type: stream
-    description: Direct SAP via basic auth
-  auth:
-    type: basic
-    username:
-      source:
-        type: const
-        value: mcp-user@example.com
-    password:
-      source:
-        type: const
-        value: change-me
-abapConnection:
-  mode: direct
-  direct:
-    url: ${abapUrl}
-    client: 200
-    systemType: onprem   # x-sap-system-type: declared, never inferred
-  auth:
-    type: basic
-    username:
-      source:
-        type: const
-        value: sap-user@example.com
-    password:
-      source:
-        type: const
-        value: change-me-too
-`;
-}
-
-function renderDirectJwtTemplate(options = {}) {
-  const endpoint =
-    options.mcpEndpoint || 'https://example.proxy.local/mcp/agent/stream/http';
-  const abapUrl = options.abapUrl || 'https://my.sap.system.example.com';
-  const abapClient = options.abapClient || DEFAULT_ABAP_CLIENT;
-  const serviceKeysSection = options.serviceKeysSection || '';
-  const cfBlock = options.cfBlock || '';
-  const connectionNameLine = options.connectionName
-    ? `  name: ${options.connectionName}\n`
-    : '';
-  const connectionType = options.mcpType || 'stream';
-  const connectionDescription = options.mcpDescription || 'Direct SAP via JWT';
-  const desiredAuthType = options.mcpAuthType
-    ? String(options.mcpAuthType).toLowerCase()
-    : undefined;
-  const hasBasicHints =
-    options.mcpUsername !== undefined || options.mcpPassword !== undefined;
-  let resolvedAuthType;
-
-  if (options.mcpAuthHeader) {
-    resolvedAuthType = 'header';
-  } else if (desiredAuthType) {
-    resolvedAuthType = desiredAuthType;
-  } else if (hasBasicHints) {
-    resolvedAuthType = 'basic';
-  }
-
-  let mcpAuthSection;
-
-  switch (resolvedAuthType) {
-    case 'header': {
-      const headerValue =
-        options.mcpAuthHeader !== undefined
-          ? options.mcpAuthHeader
-          : '<authorization-header>';
-      const headerLiteral = formatYamlScalar(headerValue);
-      mcpAuthSection = `  auth:\n    type: header\n    header:\n      source:\n        type: const\n        value: ${headerLiteral}`;
-      break;
-    }
-    case 'bearer':
-    case 'jwt': {
-      const tokenValue =
-        options.mcpToken !== undefined ? options.mcpToken : '<bearer-token>';
-      const tokenLiteral = formatYamlScalar(tokenValue);
-      mcpAuthSection = `  auth:\n    type: bearer\n    token:\n      source:\n        type: const\n        value: ${tokenLiteral}`;
-      break;
-    }
-    case 'none': {
-      mcpAuthSection = `  auth:\n    type: none`;
-      break;
-    }
-    case 'basic': {
-      const usernameValue =
-        options.mcpUsername !== undefined
-          ? options.mcpUsername
-          : 'mcp-user@example.com';
-      const passwordValue =
-        options.mcpPassword !== undefined ? options.mcpPassword : 'change-me';
-      const usernameLiteral = formatYamlScalar(usernameValue);
-      const passwordLiteral = formatYamlScalar(passwordValue);
-      mcpAuthSection = `  auth:\n    type: basic\n    username:\n      source:\n        type: const\n        value: ${usernameLiteral}\n    password:\n      source:\n        type: const\n        value: ${passwordLiteral}`;
-      break;
-    }
-    default: {
-      const defaultUsername = formatYamlScalar('mcp-user@example.com');
-      const defaultPassword = formatYamlScalar('change-me');
-      mcpAuthSection = `  auth:\n    type: basic\n    username:\n      source:\n        type: const\n        value: ${defaultUsername}\n    password:\n      source:\n        type: const\n        value: ${defaultPassword}`;
-      break;
-    }
-  }
-
-  const abapAlias = options.abapTokenAlias || 'sapAbapXsuaa';
-  const abapTokenBlock = abapAlias
-    ? `      source:
-        type: serviceKey
-        name: ${abapAlias}
-      jsonPath: access_token
-      auto: xsuaaToken`
-    : `      source:
-        type: serviceKey
-        name: <abap-service-alias>
-      jsonPath: access_token
-      auto: xsuaaToken`;
-
-  return `# Template: Direct SAP connection using JWT authentication
-settingsPath: ~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json
-${cfBlock}${serviceKeysSection}mcpConnection:
-${connectionNameLine}  endpoint: ${endpoint}
-  definition:
-    type: ${connectionType}
-    description: ${connectionDescription}
-${mcpAuthSection}
-abapConnection:
-  mode: direct
-  direct:
-    url: ${abapUrl}
-    client: ${abapClient}
-    systemType: cloud    # x-sap-system-type: an ABAP Cloud system (declared by this template)
-  auth:
-    type: jwt
-    token:
-${abapTokenBlock}
-`;
-}
-function renderCloudInternetTemplate(options = {}) {
-  const endpoint =
-    options.mcpEndpoint ||
-    'https://<your-approuter-host>/mcp/agent/stream/http';
-  const abapUrl = options.abapUrl || 'https://my.sap.system.example.com';
-  const abapClient = options.abapClient || DEFAULT_ABAP_CLIENT;
-  const serviceKeysSection = options.serviceKeysSection || '';
-  const cfBlock = options.cfBlock || '';
-  const connectionNameLine = options.connectionName
-    ? `  name: ${options.connectionName}\n`
-    : '';
-
-  const mcpAlias = options.mcpTokenAlias || 'mcpXsuaa';
-  const mcpTokenBlock = mcpAlias
-    ? `      source:
-        type: serviceKey
-        name: ${mcpAlias}
-      jsonPath: access_token
-      auto: xsuaaToken`
-    : `      source:
-        type: serviceKey
-        name: <xsuaa-service-alias>
-      jsonPath: access_token
-      auto: xsuaaToken`;
-
-  const abapAlias = options.abapTokenAlias || 'sapAbap';
-  const abapTokenBlock = abapAlias
-    ? `      source:
-        type: serviceKey
-        name: ${abapAlias}
-      jsonPath: access_token
-      auto: xsuaaToken`
-    : `      source:
-        type: serviceKey
-        name: <abap-service-alias>
-      jsonPath: access_token
-      auto: xsuaaToken`;
-
-  return `# Template: Cloud deployment with direct ABAP URL (JWT)
-settingsPath: ~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json
-${cfBlock}${serviceKeysSection}mcpConnection:
-${connectionNameLine}  endpoint: ${endpoint}
-  definition:
-    type: stream
-    description: Cloud MCP → ABAP via direct URL
-  auth:
-    type: bearer
-    token:
-${mcpTokenBlock}
-abapConnection:
-  mode: direct
-  direct:
-    url: ${abapUrl}
-    client: ${abapClient}
-    systemType: cloud    # x-sap-system-type: an ABAP Cloud system (declared by this template)
-  auth:
-    type: jwt
-    token:
-${abapTokenBlock}
-`;
-}
-
 function renderCloudDestinationTemplate(options = {}) {
   const serviceKeysSection = options.serviceKeysSection || '';
   const cfBlock = options.cfBlock || '';
@@ -1189,37 +678,49 @@ function renderCloudDestinationTemplate(options = {}) {
     ? `  name: ${options.connectionName}\n`
     : '';
   const endpoint =
-    options.mcpEndpoint ||
-    'https://<your-approuter-host>/mcp/agent/stream/http';
+    options.mcpEndpoint || `https://<your-approuter-host>${AGENT_MCP_ENDPOINT}`;
   const mcpAlias = options.mcpTokenAlias || 'mcpXsuaa';
-  const destinationName = options.destinationName || 'SAP_CLOUD_DEST';
-  const mcpTokenBlock = mcpAlias
-    ? `      source:
+  const destinationName = options.destinationName || 'SAP_ABAP_DEST';
+  const mcpTokenBlock = `      source:
         type: serviceKey
         name: ${mcpAlias}
       jsonPath: access_token
-      auto: xsuaaToken`
-    : `      source:
-        type: serviceKey
-        name: <xsuaa-service-alias>
-      jsonPath: access_token
       auto: xsuaaToken`;
+  const authType =
+    options.mcpAuthType ||
+    (options.mcpAuthHeader
+      ? 'header'
+      : options.mcpToken !== undefined
+        ? 'bearer'
+        : options.mcpUsername !== undefined || options.mcpPassword !== undefined
+          ? 'basic'
+          : 'bearer');
+  let auth = `    type: ${formatYamlScalar(authType)}`;
+  if (authType === 'header') {
+    auth += `\n    header: ${formatYamlScalar(options.mcpAuthHeader)}`;
+  } else if (authType === 'basic') {
+    auth += `\n    username: ${formatYamlScalar(options.mcpUsername)}`;
+    auth += `\n    password: ${formatYamlScalar(options.mcpPassword)}`;
+  } else if (authType === 'bearer' || authType === 'jwt') {
+    auth +=
+      options.mcpToken === undefined
+        ? `\n    token:\n${mcpTokenBlock}`
+        : `\n    token: ${formatYamlScalar(options.mcpToken)}`;
+  }
 
   return `# Template: Cloud deployment with ABAP Destination service
 settingsPath: ~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json
 ${cfBlock}${serviceKeysSection}mcpConnection:
 ${connectionNameLine}  endpoint: ${endpoint}
   definition:
-    type: stream
-    description: Cloud MCP → ABAP via Destination service
+    type: ${formatYamlScalar(options.mcpType || 'stream')}
+    description: ${formatYamlScalar(options.mcpDescription || 'Cloud MCP via SAP Destination service')}
   auth:
-    type: bearer
-    token:
-${mcpTokenBlock}
+${auth}
 abapConnection:
   mode: destination
   destination:
-    name: ${destinationName}
+    name: ${formatYamlScalar(destinationName)}
 `;
 }
 function mergeConnections(primary, secondary) {
@@ -1317,7 +818,9 @@ function buildConnectionConfigFromNewSchema(rawConfig, connectionName) {
   }
 
   const sap = {};
-  const mode = abap.mode || (abap.destination ? 'destination' : undefined);
+  const mode =
+    abap.mode?.trim().toLowerCase() ||
+    (abap.destination ? 'destination' : undefined);
   if (mode) {
     sap.mode = mode;
   }
@@ -1331,38 +834,13 @@ function buildConnectionConfigFromNewSchema(rawConfig, connectionName) {
     }
   }
 
-  const direct =
-    abap.direct && typeof abap.direct === 'object' ? abap.direct : {};
-  const directUrl = direct.url || abap.url;
-  if (directUrl) {
-    sap.url = directUrl;
+  if (abap.direct || abap.url || mode === 'direct') {
+    throw new Error(
+      `Configure abapConnection.destination.name for "${connectionName}".`,
+    );
   }
-
-  const directClient =
-    direct.client !== undefined ? direct.client : abap.client;
-  if (directClient !== undefined) {
-    sap.client = directClient;
-  }
-
-  const directSystemType =
-    direct.systemType !== undefined ? direct.systemType : abap.systemType;
-  if (directSystemType !== undefined) {
-    sap.systemType = directSystemType;
-  }
-
-  const directLanguage =
-    direct.language !== undefined ? direct.language : abap.language;
-  if (directLanguage !== undefined) {
-    sap.language = directLanguage;
-  }
-
-  const authSpec = abap.auth || direct.auth;
-  if (authSpec) {
-    sap.auth = cloneDeep(authSpec);
-  }
-
-  if (!sap.mode) {
-    sap.mode = sap.destinationName ? 'destination' : 'direct';
+  for (const key of ['client', 'systemType', 'auth']) {
+    if (abap[key] !== undefined) sap[key] = cloneDeep(abap[key]);
   }
 
   if (abap.headers && typeof abap.headers === 'object') {
@@ -1589,7 +1067,7 @@ function parseYamlArgs(argv) {
 function printYamlHelp() {
   console.log(`Update Cline MCP settings using a declarative YAML plan
 
-Default endpoint: /mcp/agent/stream/http. Plain MCP needs LLM_AGENT_PLAIN_MCP=true.
+Default endpoint: /mcp/agent/stream/http.
 
 Usage: node tools/update-cline-connection.js --config <file> [options]
 
@@ -1639,13 +1117,13 @@ async function printTemplate(name, cliOptions = {}) {
     process.exit(1);
   }
   const key = name.toLowerCase();
-  const renderer = TEMPLATE_RENDERERS[key];
-  if (!renderer) {
+  if (!Object.hasOwn(TEMPLATE_RENDERERS, key)) {
     console.error(`❌  Unknown template "${name}".`);
     console.error(`Available templates: ${TEMPLATE_NAMES.join(', ')}`);
     process.exit(1);
   }
-  const derivedValues = await deriveTemplateValues(key, cliOptions);
+  const renderer = TEMPLATE_RENDERERS[key];
+  const derivedValues = await deriveTemplateValues(cliOptions);
   const connectionName =
     cliOptions.primaryConnection ||
     cliOptions.connectionFilters?.[0] ||
@@ -1666,10 +1144,7 @@ async function printTemplate(name, cliOptions = {}) {
     mcpUsername: cliOptions.mcpUsername,
     mcpPassword: cliOptions.mcpPassword,
     mcpToken: cliOptions.mcpToken,
-    abapUrl: derivedValues.abapUrl,
-    abapClient: derivedValues.abapClient,
     mcpTokenAlias: derivedValues.mcpTokenAlias,
-    abapTokenAlias: derivedValues.abapTokenAlias,
     connectionName,
     destinationName: derivedValues.abapDestinationName,
   });
@@ -2164,40 +1639,6 @@ async function resolveString(spec, context, options = {}) {
   return text;
 }
 
-function isHttpUrl(value) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-  return /^https?:\/\//i.test(value.trim());
-}
-
-function pickUrlCandidate(value) {
-  if (!value) {
-    return undefined;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return isHttpUrl(trimmed) ? trimmed : undefined;
-  }
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      const candidate = pickUrlCandidate(entry);
-      if (candidate) {
-        return candidate;
-      }
-    }
-  }
-  return undefined;
-}
-
-function extractAbapUrl(target) {
-  return pickUrlCandidate(extractJsonPath(target, ABAP_URL_PATH));
-}
-
-function getTemplateEndpointSuffix(templateName) {
-  return TEMPLATE_ENDPOINT_SUFFIX[templateName] || '';
-}
-
 function combineEndpoint(baseUrl, suffix) {
   if (!baseUrl) {
     return undefined;
@@ -2206,9 +1647,6 @@ function combineEndpoint(baseUrl, suffix) {
     return baseUrl;
   }
   const normalizedBase = baseUrl.replace(/\/+$/u, '');
-  if (normalizedBase.includes('/mcp/stream')) {
-    return normalizedBase;
-  }
   const normalizedSuffix = suffix.startsWith('/') ? suffix : `/${suffix}`;
   if (normalizedBase.endsWith(normalizedSuffix)) {
     return normalizedBase;
@@ -2444,302 +1882,96 @@ function findServiceEntry(vcapServices, keywords, fallbackPredicate) {
   return undefined;
 }
 
-async function deriveTemplateValues(templateName, cliOptions) {
+async function deriveTemplateValues(cliOptions) {
   const context = await buildTemplateServiceKeyContext(cliOptions);
-  const aliasHints = TEMPLATE_ALIAS_HINTS[templateName] || {};
-  const requirements = TEMPLATE_TOKEN_REQUIREMENTS[templateName] || {};
-  const configuredAliases = Object.keys(context.serviceKeys || {});
-  const inlineAliases = Object.keys(cliOptions.inlineServiceKeys || {});
-  const aliasPool = dedupeAliases([...inlineAliases, ...configuredAliases]);
-  const usedAliases = new Set();
-
-  function chooseAlias(hints = [], keywords = [], excludeKeywords = []) {
-    const remainingPool = aliasPool.filter((alias) => !usedAliases.has(alias));
-    const filteredPool = excludeKeywords?.length
-      ? remainingPool.filter((alias) => {
-          const lower = alias.toLowerCase();
-          return !excludeKeywords.some((keyword) => lower.includes(keyword));
-        })
-      : remainingPool;
-    const poolToUse = filteredPool.length > 0 ? filteredPool : remainingPool;
-    const keywordMatches = keywords?.length
-      ? poolToUse.filter((alias) => {
-          const lower = alias.toLowerCase();
-          return keywords.some((keyword) => lower.includes(keyword));
-        })
-      : poolToUse.slice();
-
-    if (keywordMatches.length === 1) {
-      const match = keywordMatches[0];
-      usedAliases.add(match);
-      return match;
-    }
-
-    if (keywordMatches.length > 1) {
-      const candidate = determineTokenAlias({
-        preferred: keywordMatches,
-        available: hints,
-        keywords,
-      });
-      if (candidate) {
-        usedAliases.add(candidate);
-        return candidate;
-      }
-    }
-
-    if (poolToUse.length === 1) {
-      const onlyAlias = poolToUse[0];
-      usedAliases.add(onlyAlias);
-      return onlyAlias;
-    }
-
-    if (hints?.length) {
-      const candidate = determineTokenAlias({
-        preferred: [],
-        available: hints,
-        keywords,
-      });
-      if (candidate) {
-        usedAliases.add(candidate);
-        return candidate;
-      }
-      if (hints.length > 0) {
-        const fallback = hints[0];
-        usedAliases.add(fallback);
-        return fallback;
-      }
-    }
-
-    return undefined;
-  }
-
+  const aliases = dedupeAliases([
+    ...Object.keys(cliOptions.inlineServiceKeys || {}),
+    ...Object.keys(context.serviceKeys || {}),
+  ]);
   const mcpAlias =
-    requirements.mcp || aliasHints.mcp?.length
-      ? chooseAlias(
-          aliasHints.mcp || [],
-          ['mcp', 'xsuaa', 'proxy', 'auth'],
-          ['abap', 'backend'],
-        )
-      : undefined;
-  const abapAlias =
-    requirements.abap || aliasHints.abap?.length
-      ? chooseAlias(
-          aliasHints.abap || [],
-          ['abap', 'sap', 'backend', 's4'],
-          ['mcp', 'xsuaa', 'proxy', 'auth'],
-        )
-      : undefined;
-
-  const relevantAliases = new Set([mcpAlias, abapAlias].filter(Boolean));
+    aliases.length === 1
+      ? aliases[0]
+      : determineTokenAlias({
+          preferred: aliases,
+          available: ['mcpXsuaa', 'mcpAuth'],
+          keywords: ['mcp', 'xsuaa', 'proxy', 'auth'],
+        });
   const serviceKeyDefinitions = {};
-  for (const alias of relevantAliases) {
-    if (alias && context.serviceKeys[alias]) {
-      serviceKeyDefinitions[alias] = context.serviceKeys[alias];
-    }
-  }
-
   const placeholderServiceKeys = {};
-
-  const isCloudTemplate =
-    templateName === 'cloud-internet' || templateName === 'cloud-destination';
-  let mcpEndpoint;
-  let abapUrl;
-  let detectedXsuaaInstance;
-  let detectedAbapInstance;
-  let cfBinary = context.cf?.binary || 'cf';
-  const cfAppCandidates = [];
-  if (cliOptions.mcpApp) {
-    cfAppCandidates.push(cliOptions.mcpApp);
-  }
-  if (context.cf?.app) {
-    cfAppCandidates.push(context.cf.app);
-  }
-  let guessedCfAppName;
-  let cfAppName;
-  let cfAppData;
-  const destinationOverride = cliOptions.destinationName;
-  const cfDestinationName =
-    context.cf?.destination?.name ||
-    context.cf?.destinationName ||
-    context.cf?.destination;
-
-  async function tryLoadKey(alias) {
-    if (!alias || !context.serviceKeys[alias]) {
-      return undefined;
-    }
+  const cfOptions = {};
+  let mcpEndpoint = cliOptions.mcpEndpoint;
+  let guessedApp;
+  let xsuaaInstance;
+  if (mcpAlias && context.serviceKeys[mcpAlias]) {
+    serviceKeyDefinitions[mcpAlias] = context.serviceKeys[mcpAlias];
     try {
-      return await loadServiceKey(alias, context);
+      guessedApp = guessAppNameFromServiceKeyCredentials(
+        await loadServiceKey(mcpAlias, context),
+      );
     } catch (error) {
       console.warn(
-        `⚠️  Failed to load service key "${alias}": ${error.message}`,
+        `Failed to load service key "${mcpAlias}": ${error.message}`,
       );
-      return undefined;
     }
   }
 
-  if (mcpAlias) {
-    const data = await tryLoadKey(mcpAlias);
-    if (data) {
-      if (isCloudTemplate) {
-        const guessed = guessAppNameFromServiceKeyCredentials(data);
-        if (guessed) {
-          guessedCfAppName = guessedCfAppName || guessed;
-          cfAppCandidates.push(guessed);
-        }
+  const candidates = dedupeAliases(
+    [cliOptions.mcpApp, context.cf?.app, guessedApp].filter(Boolean),
+  );
+  cfOptions.app = candidates[0] || '<cf-app-name>';
+  let cfBinary = context.cf?.binary || 'cf';
+  for (const candidate of candidates) {
+    try {
+      const { data, binary } = await fetchCfAppEnv(candidate, context);
+      cfOptions.app = candidate;
+      cfBinary = binary || cfBinary;
+      const uris = data?.VCAP_APPLICATION?.application_uris;
+      const uri = Array.isArray(uris)
+        ? uris.find((item) => typeof item === 'string' && item.trim())
+        : undefined;
+      const appUri = uri && normalizeApplicationUri(uri);
+      if (!mcpEndpoint && appUri) {
+        mcpEndpoint = combineEndpoint(appUri, AGENT_MCP_ENDPOINT);
       }
+      const xsuaa = findServiceEntry(data?.VCAP_SERVICES, ['xsuaa', 'auth']);
+      xsuaaInstance = xsuaa?.entry?.name || xsuaa?.entry?.service_instance_name;
+      break;
+    } catch (error) {
+      console.warn(`cf env ${candidate} failed: ${error.message}`);
     }
   }
-
-  if (abapAlias) {
-    const data = await tryLoadKey(abapAlias);
-    if (data) {
-      const url = extractAbapUrl(data);
-      if (url) {
-        abapUrl = url;
-      }
-    }
-  }
-
-  if (isCloudTemplate) {
-    const candidates = dedupeAliases(cfAppCandidates.filter(Boolean));
-    for (const candidate of candidates) {
-      try {
-        const envInfo = await fetchCfAppEnv(candidate, context);
-        cfAppName = candidate;
-        cfAppData = envInfo?.data;
-        if (envInfo?.binary) {
-          cfBinary = envInfo.binary;
-        }
-        break;
-      } catch (error) {
-        console.warn(`⚠️  cf env ${candidate} failed: ${error.message}`);
-      }
-    }
-    if (!cfAppName && candidates.length > 0) {
-      cfAppName = candidates[0];
-    }
-  }
-
-  if (cfAppData) {
-    const applicationUris = cfAppData?.VCAP_APPLICATION?.application_uris;
-    const appUri = Array.isArray(applicationUris)
-      ? applicationUris.find(
-          (item) => typeof item === 'string' && item.trim().length > 0,
-        )
-      : undefined;
-    if (appUri) {
-      const normalized = normalizeApplicationUri(appUri);
-      if (normalized) {
-        mcpEndpoint = combineEndpoint(
-          normalized,
-          getTemplateEndpointSuffix(templateName),
-        );
-      }
-    }
-
-    const xsuaaInfo = findServiceEntry(cfAppData?.VCAP_SERVICES, [
-      'xsuaa',
-      'auth',
-    ]);
-    if (xsuaaInfo) {
-      detectedXsuaaInstance =
-        xsuaaInfo.entry?.name || xsuaaInfo.entry?.service_instance_name;
-    }
-
-    const abapInfo = findServiceEntry(
-      cfAppData?.VCAP_SERVICES,
-      ['abap'],
-      (entry, label) => {
-        const urlCandidate = entry?.credentials?.url || entry?.credentials?.uri;
-        return (
-          Boolean(
-            urlCandidate &&
-              String(urlCandidate).toLowerCase().includes('.abap.'),
-          ) || String(label).toLowerCase().includes('abap')
-        );
-      },
-    );
-    if (abapInfo) {
-      detectedAbapInstance =
-        abapInfo.entry?.name || abapInfo.entry?.service_instance_name;
-      if (!abapUrl) {
-        const candidate = extractAbapUrl(abapInfo.entry?.credentials || {});
-        if (candidate) {
-          abapUrl = candidate;
-        }
-      }
-    }
-  }
-
-  if (cliOptions.mcpEndpoint) {
-    mcpEndpoint = cliOptions.mcpEndpoint;
-  }
-
+  if (cfBinary !== 'cf') cfOptions.binary = cfBinary;
   if (mcpAlias && !serviceKeyDefinitions[mcpAlias]) {
     placeholderServiceKeys[mcpAlias] = {
       type: 'cf',
-      instance: detectedXsuaaInstance || '<xsuaa-instance-name>',
+      instance: xsuaaInstance || '<xsuaa-instance-name>',
       key: '<service-key-name>',
     };
   }
-
-  if (abapAlias && !serviceKeyDefinitions[abapAlias]) {
-    placeholderServiceKeys[abapAlias] = {
-      type: 'cf',
-      instance: detectedAbapInstance || '<abap-service-instance>',
-      key: '<service-key-name>',
-    };
-  }
-
-  const cfOptions = {};
-  if (isCloudTemplate) {
-    cfOptions.app = cfAppName || guessedCfAppName || '<cf-app-name>';
-    if (cfBinary && cfBinary !== 'cf') {
-      cfOptions.binary = cfBinary;
-    }
-  }
-
-  const abapClient = DEFAULT_ABAP_CLIENT;
-
   return {
     serviceKeyDefinitions,
     placeholderServiceKeys,
     mcpTokenAlias: mcpAlias,
-    abapTokenAlias: abapAlias,
     mcpEndpoint,
-    abapUrl,
     cfOptions,
-    abapDestinationName: destinationOverride || cfDestinationName,
-    abapClient,
+    abapDestinationName:
+      cliOptions.destinationName ||
+      context.cf?.destination?.name ||
+      context.cf?.destinationName ||
+      context.cf?.destination,
   };
 }
 
-function removeSapDirectHeaders(headers, updated) {
-  [
+function removeLegacySapHeaders(headers, updated) {
+  // Clear headers written by older versions of the updater.
+  for (const key of [
     'x-sap-url',
-    'x-sap-client',
     'x-sap-auth-type',
     'x-sap-jwt-token',
-    'x-sap-login',
-    'x-sap-username', // legacy name older versions wrote
-    'x-sap-password',
-    // A direct connection's declaration. Left on a destination connection it
-    // would outrank the destination's own SAP_SYSTEM_TYPE property; a type
-    // meant for the destination goes in the YAML `headers` block.
-    'x-sap-system-type',
-  ].forEach((key) => {
+    'x-sap-username',
+  ]) {
     setHeaderValue(headers, key, undefined, updated);
-  });
-}
-
-function removeDestinationHeaders(headers, updated) {
-  [
-    'x-sap-destination',
-    'x-sap-connectivity-mode',
-    'x-sap-connectivity-location-id',
-  ].forEach((key) => {
-    setHeaderValue(headers, key, undefined, updated);
-  });
+  }
 }
 
 function convertDefinitionToClineConnection(
@@ -2814,185 +2046,81 @@ async function applyCustomHeaders(headers, headerSpec, context, options) {
   return updated;
 }
 
-function resolveSapMode(sapConfig, connectionName) {
-  const explicit = sapConfig.mode
-    ? String(sapConfig.mode).toLowerCase()
-    : undefined;
-  const hasDestinationSignals = Boolean(
-    sapConfig.destinationName ??
-      sapConfig.destination?.name ??
-      sapConfig.destination ??
-      sapConfig.connectivityMode ??
-      sapConfig.connectivityLocationId ??
-      sapConfig.connectivity,
-  );
-  const hasDirectSignals = Boolean(
-    sapConfig.url ?? sapConfig.auth ?? sapConfig.client ?? sapConfig.language,
-  );
-
-  if (explicit && !['direct', 'destination'].includes(explicit)) {
-    throw new Error(
-      `Connection "${connectionName}" uses unsupported sap.mode "${sapConfig.mode}".`,
-    );
-  }
-
-  if (explicit === 'destination') {
-    if (hasDirectSignals) {
-      throw new Error(
-        `Connection "${connectionName}" cannot combine sap.mode=destination with direct SAP parameters (url/auth/client).`,
-      );
-    }
-    return 'destination';
-  }
-
-  if (explicit === 'direct') {
-    if (hasDestinationSignals) {
-      throw new Error(
-        `Connection "${connectionName}" cannot combine sap.mode=direct with destination-specific parameters.`,
-      );
-    }
-    return 'direct';
-  }
-
-  if (hasDestinationSignals && hasDirectSignals) {
-    throw new Error(
-      `Connection "${connectionName}" mixes direct SAP parameters with destination configuration. Set sap.mode explicitly or remove the conflicting values.`,
-    );
-  }
-
-  return hasDestinationSignals ? 'destination' : 'direct';
-}
-
-async function buildSapDirectConfig(sapConfig, context, options) {
-  const env = {};
-  env.SAP_URL = await resolveString(sapConfig.url, context, {
-    required: true,
-    name: `${options.connection}.sap.url`,
-  });
-  if (sapConfig.client !== undefined) {
-    env.SAP_CLIENT = await resolveString(sapConfig.client, context, {
-      name: `${options.connection}.sap.client`,
-    });
-  }
-  env.SAP_AUTH_TYPE = sapConfig.auth?.type
-    ? String(sapConfig.auth.type).toLowerCase()
-    : 'jwt';
-  if (sapConfig.systemType !== undefined) {
-    env.SAP_SYSTEM_TYPE = await resolveString(sapConfig.systemType, context, {
-      name: `${options.connection}.sap.systemType`,
-    });
-  }
-
-  const overrides = {
-    authType: env.SAP_AUTH_TYPE,
-  };
-
-  if (env.SAP_AUTH_TYPE === 'basic') {
-    env.SAP_USERNAME = await resolveString(sapConfig.auth?.username, context, {
-      required: true,
-      name: `${options.connection}.sap.auth.username`,
-    });
-    env.SAP_PASSWORD = await resolveString(sapConfig.auth?.password, context, {
-      required: true,
-      name: `${options.connection}.sap.auth.password`,
-    });
-    overrides.username = env.SAP_USERNAME;
-    overrides.password = env.SAP_PASSWORD;
-    env.SAP_JWT_TOKEN = undefined;
-  } else {
-    env.SAP_JWT_TOKEN = await resolveString(sapConfig.auth?.token, context, {
-      required: true,
-      name: `${options.connection}.sap.auth.token`,
-    });
-    overrides.token = env.SAP_JWT_TOKEN;
-    env.SAP_USERNAME = undefined;
-    env.SAP_PASSWORD = undefined;
-  }
-
-  if (sapConfig.language !== undefined) {
-    env.SAP_LANGUAGE = await resolveString(sapConfig.language, context, {
-      name: `${options.connection}.sap.language`,
-    });
-  }
-
-  return { env, overrides };
-}
-
 async function handleSapConfiguration(
   connectionConfig,
   connectionState,
   context,
   options,
 ) {
+  if (options.scope !== 'sap' && options.scope !== 'all') return [];
+
+  const sap = connectionConfig.sap;
+  const mode = sap?.mode?.trim().toLowerCase();
+  if (!sap || sap.url || sap.direct || (mode && mode !== 'destination')) {
+    throw new Error(
+      `Configure a named SAP destination for "${options.connection}".`,
+    );
+  }
+  if (sap.auth && sap.auth.type?.trim().toLowerCase() !== 'basic') {
+    throw new Error('SAP destination credentials use Basic authentication.');
+  }
+  const dest = sap.destination || {};
+  const connectivity = sap.connectivity || {};
+  const label = `${options.connection}.sap`;
+  const [
+    destinationName,
+    connectivityMode,
+    connectivityLocationId,
+    systemType,
+    client,
+    username,
+    password,
+  ] = await Promise.all([
+    resolveString(sap.destinationName ?? dest.name, context, {
+      required: true,
+      name: `${label}.destination.name`,
+    }),
+    resolveString(
+      sap.connectivityMode ?? dest.connectivityMode ?? connectivity.mode,
+      context,
+    ),
+    resolveString(
+      sap.connectivityLocationId ??
+        dest.connectivityLocationId ??
+        connectivity.locationId,
+      context,
+    ),
+    resolveString(sap.systemType, context),
+    resolveString(sap.client, context),
+    resolveString(sap.auth?.username, context, {
+      required: !!sap.auth,
+      name: `${label}.auth.username`,
+    }),
+    resolveString(sap.auth?.password, context, {
+      required: !!sap.auth,
+      name: `${label}.auth.password`,
+      trim: false,
+    }),
+  ]);
+
+  const { headers } = connectionState;
   const updated = [];
-  const scope = options.scope;
-
-  if (scope !== 'sap' && scope !== 'all') {
-    return updated;
-  }
-
-  if (!connectionConfig.sap) {
-    throw new Error(
-      `Connection "${options.connection}" requires a sap section for update scope ${scope}.`,
-    );
-  }
-
-  const mode = resolveSapMode(connectionConfig.sap, options.connection);
-
-  if (mode === 'destination') {
-    removeSapDirectHeaders(connectionState.headers, updated);
-    const destinationName = await resolveString(
-      connectionConfig.sap.destinationName ??
-        connectionConfig.sap.destination?.name,
-      context,
-      {
-        required: true,
-        name: `${options.connection}.sap.destination.name`,
-      },
-    );
-    const connectivityMode = await resolveString(
-      connectionConfig.sap.connectivityMode ??
-        connectionConfig.sap.destination?.connectivityMode ??
-        connectionConfig.sap.connectivity?.mode,
-      context,
-      {
-        name: `${options.connection}.sap.connectivity.mode`,
-      },
-    );
-    const locationId = await resolveString(
-      connectionConfig.sap.connectivityLocationId ??
-        connectionConfig.sap.destination?.connectivityLocationId ??
-        connectionConfig.sap.connectivity?.locationId,
-      context,
-      {
-        name: `${options.connection}.sap.connectivity.locationId`,
-      },
-    );
-    const destUpdated = applyDestinationHeaders(connectionState.headers, {
+  removeLegacySapHeaders(headers, updated);
+  updated.push(
+    ...applyDestinationHeaders(headers, {
       destinationName,
-      connectivityMode: connectivityMode || undefined,
-      connectivityLocationId: locationId || undefined,
-    });
-    updated.push(...destUpdated);
-  } else if (mode === 'direct') {
-    removeDestinationHeaders(connectionState.headers, updated);
-    const { env, overrides } = await buildSapDirectConfig(
-      connectionConfig.sap,
-      context,
-      options,
-    );
-    const result = applySapConfigToHeaders(
-      connectionState.headers,
-      env,
-      overrides,
-    );
-    updated.push(...result.updated);
-  } else {
-    throw new Error(
-      `Unsupported sap.mode "${mode}" for connection "${options.connection}".`,
-    );
-  }
-
+      connectivityMode,
+      connectivityLocationId,
+    }),
+  );
+  updated.push(
+    ...applySapDestinationOverrides(headers, {
+      systemType,
+      client,
+      username,
+      password,
+    }),
+  );
   return updated;
 }
 
@@ -3344,16 +2472,6 @@ async function mainYaml() {
   }
 }
 
-if (require.main === module) {
-  main().catch((error) => {
-    console.error(`❌  ${error.message}`);
-    process.exit(1);
-  });
-}
-
-// Export main for use by other scripts
-module.exports = { main };
-
 // ===== END YAML MODE FUNCTIONS =====
 
 if (require.main === module) {
@@ -3361,7 +2479,7 @@ if (require.main === module) {
   const args = process.argv.slice(2);
   const hasYamlMode =
     args.includes('--config') ||
-    args.includes('-c') ||
+    (args.includes('-c') && /\.ya?ml$/i.test(args[args.indexOf('-c') + 1])) ||
     args.includes('--template');
 
   if (hasYamlMode) {
@@ -3385,12 +2503,10 @@ if (require.main === module) {
 
 module.exports = {
   parseArgs,
-  applySapConfigToHeaders,
   applyMcpAuth,
   applyDestinationHeaders,
   buildConnectionConfigFromNewSchema,
   convertDefinitionToClineConnection,
-  removeSapDirectHeaders,
   TEMPLATE_RENDERERS,
-  TEMPLATE_ENDPOINT_SUFFIX,
+  handleSapConfiguration,
 };

@@ -1,11 +1,9 @@
 /**
  * Which kind of SAP system a request talks to — DECLARED, never inferred.
  *
- * The kind decides two things: which direct connector the hub builds
- * (`AdtCloudConnector` for `cloud`, `AdtOnPremConnector` otherwise — taking the
- * class is how `@mcp-abap-adt/connection` is told the system). Responsible
- * resolution uses systeminformation for every kind via the shared resolver,
- * after an explicit responsible header and before the login fallback.
+ * The declared kind selects the SAP handler variant and system identity behavior.
+ * Responsible resolution uses systeminformation after an explicit responsible
+ * header and before the login fallback.
  *
  * The one rule, used by every channel:
  *   1. the request's `x-sap-system-type` header;
@@ -63,7 +61,7 @@ export function parseSystemType(
  * The request's kind: its `x-sap-system-type` header, else the destination's
  * declared kind, else `onprem`. `destination` is the destination's already
  * parsed `SAP_SYSTEM_TYPE` (see `destinationResolver.ts`), or `undefined` for
- * a direct (`x-sap-url`) connection or a destination that declares none.
+ * a destination that declares none.
  */
 export function resolveSystemType(
   headers: Record<string, unknown>,

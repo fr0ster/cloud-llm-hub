@@ -14,14 +14,14 @@ jest.mock('../../srv/lib/btp-oauth', () => ({
 
 import { getDestination } from '@sap-cloud-sdk/connectivity';
 import { executeHttpRequest } from '@sap-cloud-sdk/http-client';
-import type { Request } from 'express';
 import { CloudSdkAbapConnection } from '../../srv/connections/CloudSdkAbapConnection';
 import { resolveDestinationSapConfig } from '../../srv/connections/destinationResolver';
+import { buildConnectionForDestination } from '../../srv/lib/background-connection';
 import {
   btpDestinationSource,
   setDestinationSource,
 } from '../../srv/lib/btp-destinations';
-import { extractSapContext } from '../../srv/mcp-manager';
+import { safeStop } from '../../srv/lib/request-connection';
 
 const destination = {
   name: 'PP',
@@ -120,16 +120,34 @@ test('discovery retains PP and existing exclusion filters', async () => {
   expect(global.fetch).toHaveBeenCalledTimes(1);
 });
 
-test('extractSapContext forwards a lowercase bearer token for PP', async () => {
-  const context = await extractSapContext({
-    headers: { 'x-sap-destination': 'PP', authorization: 'bearer user-jwt' },
-  } as unknown as Request);
-  expect(context.destination?.authenticationType).toBe('PrincipalPropagation');
-  expect(context.sapConfig.jwtToken).toBe('user-jwt');
-  expect(sdkGet).toHaveBeenCalledWith({
-    destinationName: 'PP',
-    jwt: 'user-jwt',
+test('the agent connection forwards a lowercase bearer token and ignores basic overrides for PP', async () => {
+  jest.mocked(executeHttpRequest).mockResolvedValue({
+    data: '',
+    status: 200,
+    headers: { 'x-csrf-token': 'csrf' },
+    request: {},
   });
+  const built = await buildConnectionForDestination(
+    {
+      headers: {
+        authorization: 'bearer user-jwt',
+        'x-sap-login': 'ignored',
+        'x-sap-password': 'ignored',
+      },
+    },
+    'PP',
+  );
+  try {
+    expect(built.resolved.authenticationType).toBe('PrincipalPropagation');
+    expect(built.sapConfig.jwtToken).toBe('user-jwt');
+    expect(built.usedBasicOverride).toBe(false);
+    expect(sdkGet).toHaveBeenCalledWith({
+      destinationName: 'PP',
+      jwt: 'user-jwt',
+    });
+  } finally {
+    await safeStop(built.connection);
+  }
 });
 
 async function expectRequestDestination(

@@ -6,296 +6,31 @@
 
 ---
 
-## 📋 Table of Contents
+## SAP destinations
 
-1. [Overview](#overview)
-2. [Two Connection Types](#two-connection-types)
-3. [When to Use What](#when-to-use-what)
-4. [Technical Details](#technical-details)
-5. [Usage Examples](#usage-examples)
+The hub connects to SAP through `CloudSdkAbapConnection`. The factory takes a
+resolved destination name and configuration. Deployments use the BTP
+Destination service. Local development uses a named entry in the SAP Cloud
+SDK `destinations` environment variable.
 
----
-
-## 🎯 Overview
-
-`cloud-llm-hub` **does NOT duplicate** functionality of `@mcp-abap-adt/connection`, but **extends** it for SAP BTP Cloud integration.
-
-### Why Two Connection Types?
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│         Base Functionality (mcp-abap-adt)                   │
-│                                                              │
-│  ✅ MCP Protocol (stdio, HTTP, SSE)                         │
-│  ✅ ABAP ADT Handlers (Classes, Programs, etc.)             │
-│  ✅ Basic Authentication (username/password)                │
-│  ✅ JWT Authentication (direct token)                         │
-│  ✅ Direct ABAP connections (axios-based)                   │
-└─────────────────────────────────────────────────────────────┘
-                           │
-                           │ EXTENDED ↓
-                           │
-┌─────────────────────────▼─────────────────────────────────┐
-│      Extension for BTP Cloud (cloud-llm-hub)               │
-│                                                            │
-│  🆕 BTP Destination Service integration                   │
-│  🆕 Cloud Connector support (On-Premise)                  │
-│  🆕 Multiple auth types (OAuth2, SAML)                    │
-│  🆕 Principal Propagation                                 │
-│  🆕 Enterprise-ready REST API (CAP)                       │
-│  🆕 Centralized authentication & authorization            │
-└────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 🔧 Two Connection Types
-
-### Type 1: Direct Connection (`@mcp-abap-adt/connection`)
-
-**When to use:**
-
-- Local development
-- stdio mode (Cline, Cursor, Claude Desktop)
-- Direct connections to ABAP without BTP
-- Testing and debugging
-
-**How it works:**
-
-`createAbapConnection` is gone (removed in connection 6.0). Taking the connector class is how
-`@mcp-abap-adt/connection` is told which system it dials, so the hub picks it from the DECLARED
-system type (`x-sap-system-type`, default `onprem` — `srv/lib/system-type.ts`), never from the
-credential — see `srv/connections/connectionFactory.ts`:
-
-- **`onprem` / `legacy`** → `AdtOnPremConnector` + `OnPremHttpTransport`
-- **`cloud`** → `AdtCloudConnector` + `CloudHttpTransport`
-
-The credential comes from `@mcp-abap-adt/auth-providers` 5 (connection 10 moved the providers
-there):
-
-- **Basic** → `BasicAuthProvider`
-- **JWT** → `TokenAuthProvider.fixed(token)` — no refresher; the client sends a valid token on
-  every request
-- **anything else** → throws (use a BTP destination)
-
-When the request ends — or the client aborts — `safeStop` calls the connector's `endSession()`
-(`srv/connections/directConnectors.ts`): it **waits for an open critical section**
-(LOCK..UNLOCK) to end, then calls `disconnect()`, which sends the logoff. connection 10's
-`disconnect()` alone shuts admission at once and would refuse a chain's UNLOCK; a client disconnect
-must never cut a write chain. `endSession()` starts the teardown in the same synchronous step as
-its last "no section open" check, so no section can open in between.
-`CloudSdkAbapConnection.closeSession()` waits the same way; the teardown calls its `close()`, which
-also refuses any later request outside an open section, so nothing reopens a session after it. A
-refused Basic logon is one request and an `AuthRefusedError` (connection 10 no longer retries a
-401 during establishment).
+Internet destinations reach systems accessible from the hub. Cloud Connector
+destinations reach SAP systems through BTP Connectivity.
 
 ```typescript
-import { BasicAuthProvider } from '@mcp-abap-adt/auth-providers';
-import {
-  AdtOnPremConnector,
-  OnPremHttpTransport,
-  type SapConfig,
-} from '@mcp-abap-adt/connection';
+import { createConnection } from './connections/connectionFactory';
 
-const config: SapConfig = {
-  url: 'https://my-abap-system.com:443',
-  authType: 'basic',
-  username: 'DEVELOPER',
-  password: 'SecretPass123',
-  client: '100',
-};
-
-const wire = { client: config.client, baseUrl: config.url };
-const connection = new AdtOnPremConnector(
-  config,
-  new BasicAuthProvider(config.username ?? '', config.password ?? ''),
-  new OnPremHttpTransport(() => ({}), logger, wire),
-  logger,
-  sessionId,
-);
+const connection = createConnection({ sapConfig, destinationName });
 ```
 
-**Technical details:**
+The SAP Cloud SDK handles destination authentication, proxy routing and
+Cloud Connector access. The hub applies any permitted caller SAP credentials
+and client override, then manages the ADT session and CSRF token.
 
-- **HTTP Client:** axios
-- **Authentication:** Basic (username/password) or JWT (token in header)
-- **Proxy:** Only via `HTTP_PROXY` environment variable
-- **Token management:** Manual (passed in config)
-- **CSRF handling:** axios-based implementation
-- **Session storage:** FileSessionStorage (optional)
+## Connection lifecycle
 
-**Advantages:**
-
-- ✅ Simple configuration (.env file)
-- ✅ Fast startup for development
-- ✅ No BTP infrastructure required
-
-**Disadvantages:**
-
-- ❌ Credentials in .env file (security risk)
-- ❌ No automatic token refresh
-- ❌ Doesn't work with On-Premise via Cloud Connector
-- ❌ No centralized destination management
-
----
-
-### Type 2: BTP Destination (`CloudSdkAbapConnection`)
-
-**When to use:**
-
-- Production deployment on BTP
-- On-Premise ABAP via Cloud Connector
-- Multi-tenant SaaS applications
-- Enterprise scenarios with Principal Propagation
-
-**How it works:**
+### CSRF token handling
 
 ```typescript
-import { CloudSdkAbapConnection } from './connections/CloudSdkAbapConnection';
-
-const connection = new CloudSdkAbapConnection(
-  sapConfig,
-  'MY_ABAP_DESTINATION' // Destination name in BTP
-);
-```
-
-**Technical details:**
-
-- **HTTP Client:** SAP Cloud SDK (`executeHttpRequest`)
-- **Authentication:** via BTP Destination Service
-  - BasicAuthentication
-  - OAuth2ClientCredentials
-  - OAuth2SAMLBearerAssertion
-  - Principal Propagation (user context)
-  - NoAuthentication (credentials via `x-sap-login`/`x-sap-password` headers)
-- **Proxy:** Cloud Connector (automatically via Destination)
-- **Token management:** Automatic via BTP
-- **CSRF handling:** Cloud SDK-based implementation
-- **Configuration:** Centralized in BTP Cockpit
-
-**Destination Configuration (example):**
-
-```json
-{
-  "Name": "MY_ABAP_DESTINATION",
-  "Type": "HTTP",
-  "URL": "https://my-abap-system.com:443",
-  "ProxyType": "OnPremise",
-  "Authentication": "OAuth2SAMLBearerAssertion",
-  "tokenServiceURL": "https://my-uaa.com/oauth/token",
-  "clientId": "sb-my-app",
-  "clientSecret": "***",
-  "sap-client": "100"
-}
-```
-
-**Advantages:**
-
-- ✅ Centralized destination management (BTP Cockpit)
-- ✅ Automatic token management via BTP (handled by BTP infrastructure, not refresh token)
-- ✅ Cloud Connector support for On-Premise
-- ✅ Principal Propagation (user context forwarding)
-- ✅ Multi-tenant isolation
-- ✅ Audit logging via BTP
-- ✅ No credentials in code
-
-**Disadvantages:**
-
-- ❌ Requires BTP infrastructure
-- ❌ More complex setup
-- ❌ Doesn't work in local stdio mode
-
----
-
-## 🎯 When to Use What?
-
-### Decision Tree
-
-```
-                    Where is code running?
-                          │
-        ┌─────────────────┴─────────────────┐
-        │                                   │
-   Local / stdio                    BTP Cloud
-        │                                   │
-        ▼                                   ▼
- Direct Connection              BTP Destination
-  (Basic/JWT)                  (CloudSdkAbapConnection)
-        │                                   │
-        │                                   │
-        ▼                                   ▼
-┌──────────────────┐            ┌─────────────────────┐
-│ .env file config │            │ Destination Service │
-│                  │            │                     │
-│ SAP_URL=...      │            │ Destination Name    │
-│ SAP_USERNAME=... │            │ + BTP Auth          │
-│ SAP_PASSWORD=... │            │                     │
-└──────────────────┘            └─────────────────────┘
-```
-
-### Use Case Matrix
-
-| Use Case                      | Connection Type    | Why?                              |
-| ----------------------------- | ------------------ | --------------------------------- |
-| **Local development**         | Direct (Basic/JWT) | .env file, simplicity             |
-| **stdio mode (Cline/Cursor)** | Direct (Basic/JWT) | No BTP required                   |
-| **BTP Cloud Production**      | BTP Destination    | Security, management              |
-| **On-Premise via CC**         | BTP Destination    | ⚠️ ONLY via Destination!          |
-| **Principal Propagation**     | BTP Destination    | User context forwarding           |
-| **Multi-tenant SaaS**         | BTP Destination    | Isolation, different destinations |
-| **Development/Test on BTP**   | Both               | Choose the more convenient        |
-| **CI/CD Pipeline**            | Direct (JWT)       | Service account tokens            |
-
----
-
-## 🔬 Technical Details
-
-### Interface Compatibility
-
-Both types implement the `AbapConnection` interface:
-
-```typescript
-interface AbapConnection {
-  getConfig(): SapConfig;
-  getSessionId(): string;
-  setSessionType(type: 'stateless' | 'stateful'): void;
-  connect(): Promise<void>;
-  getSessionState(): any;
-  setSessionState(state: any): void;
-  reset(): void;
-  getBaseUrl(): Promise<string>;
-  getAuthHeaders(): Promise<Record<string, string>>;
-  makeAdtRequest(options: AbapRequestOptions): Promise<AxiosResponse>;
-}
-```
-
-**This allows:**
-
-- Transparent substitution of one type for another
-- Using the same MCP server code
-- Factory pattern for type selection
-
-### CSRF Token Handling
-
-**Direct Connection:**
-
-```typescript
-// @mcp-abap-adt/connection
-private async fetchCsrfToken(): Promise<string> {
-  const response = await axios.get(`${baseUrl}/sap/bc/adt/discovery`, {
-    headers: {
-      'x-csrf-token': 'fetch',
-      'Authorization': `Basic ${base64encode(username:password)}`
-    }
-  });
-  return response.headers['x-csrf-token'];
-}
-```
-
-**BTP Destination:**
-
-```typescript
-// CloudSdkAbapConnection
 private async fetchCsrfToken(url: string): Promise<string> {
   const response = await executeHttpRequest(
     { destinationName: this.destinationName },
@@ -311,12 +46,6 @@ private async fetchCsrfToken(url: string): Promise<string> {
   return response.headers['x-csrf-token'];
 }
 ```
-
-**Difference:**
-
-- Different HTTP clients (axios vs Cloud SDK)
-- Cloud SDK automatically adds authentication from Destination
-- Cloud SDK automatically handles proxy via Cloud Connector
 
 ### The three "sessions" — do not conflate them
 
@@ -357,7 +86,7 @@ what the connection is actually holding — not by any notion of system type:
 
 **When both run, the logoff can find the session already gone.** On some systems the ADT
 stateless release also ends the platform session; the logoff then answers `400 Session Timed Out
-or Not Found — Session no longer exists` (measured 2026-09-30 on a direct destination). After a
+or Not Found — Session no longer exists` (measured 2026-09-30 on an Internet destination). After a
 **successful** release that 400 is logged at debug — the session is gone, which is the goal.
 Without a successful release it stays a warning. The logoff is still always sent: on other
 systems (the on-premise leak) the release did not give the session back and the logoff did.
@@ -377,7 +106,7 @@ systems (the on-premise leak) the release did not give the session back and the 
 > nothing for a lock to be bound to and nothing to release. Reads are unaffected; mutating chains
 > are the exposure. This is a present gap in a supported configuration, not a risk to plan for.
 
-`systemType` in `mcp-manager.ts` is **declared, never derived**: the `x-sap-system-type` header,
+`systemType` in `lib/system-type.ts` is **declared, never derived**: the `x-sap-system-type` header,
 else the destination's `SAP_SYSTEM_TYPE` property, else `onprem` (`srv/lib/system-type.ts`). It
 selects which *tools* to expose (on-prem-only tools such as `CreateProgram`).
 Responsible resolution uses systeminformation on every system type, after an explicit responsible header and before the login fallback. For a destination connection it has nothing
@@ -387,32 +116,10 @@ to do with how a session is released.
 is shared with that user's SAP GUI logons, so a connector that tidied up sessions it did not open
 would eventually close somebody's GUI.
 
-#### How upstream modelled it in v5 — historical, and already superseded
-
-> **Read this as history, not as a target.** `@mcp-abap-adt/connection` is at **8.0.1**
-> as of 2026-09-09, and the `SessionStrategy` described below no longer exists there:
-> opening and closing a session is now part of the wire itself
-> (`IAdtTransport.open()/close()`). What stays true is the *mechanism* — the two ways
-> a session is taken back — not the shape of the code around it. We remain on 1.10.2
-> because `core@8.13.0` still pins `connection ^1.10.0`.
-
-`@mcp-abap-adt/connection` **5.0.0** split this into two strategies:
-
-| | On-premise (`IcfSessionStrategy`) | ABAP Cloud (`CloudSecuritySessionStrategy`) |
-|---|---|---|
-| Opened by | the logon = the establishing call | `POST /sap/bc/adt/core/http/sessions`, `x-sap-security-session: create` |
-| Returned by | `GET /sap/public/bc/icf/logoff` + the session cookie | `DELETE` on the address the server published |
-| ADT session resource | does not exist | exists |
-
-Its key design rule, and the reason this matters for closing the gap above: **the system
-type is declared by picking `AdtOnPremConnector` or `AdtCloudConnector`, never inferred.**
-`/sap/bc/adt/core/http/sessions` answers on on-premise too, so asking the server tells you an
-endpoint exists — not which kind of system you reached. Credential type and host name decide
-nothing.
-
-In both models the release call is a **notification, not a command**: it says "we are finished with
-this session". Whether the system frees it now, later, or keeps it to reuse is the system's
-business.
+Both on-premise and cloud SAP systems can expose the ADT session resource.
+The request or destination declares the system type via `x-sap-system-type`
+or `SAP_SYSTEM_TYPE`. The release call tells SAP that the client has finished
+using the session.
 
 ### Locks: why cleanup is mandatory, and what to do when it fails
 
@@ -470,31 +177,11 @@ needed to hold that session — both handled inside `CloudSdkAbapConnection`:
 
 Rules of thumb: **one destination = one session = one connector = one connection**; and **never
 blind-retry a stateful ADT write** on a session error (it piles up locked/duplicate objects — the
-old 400-retry was removed). A `SESSION_LOST` WARN logs any residual anomaly with the session
-context. The standalone `@mcp-abap-adt` direct connection is immune because its **persistent axios
-socket** already provides #2 for free; `CloudSdkAbapConnection` has to recreate both explicitly.
-
-**Why it hit domains but not classes:** `updateDomain` is read-modify-write (a stateful **GET right
-after LOCK**), which is the request that scattered on a cold pool; class source update is a direct
-PUT with no post-LOCK read.
+old 400-retry was removed). A `SESSION_LOST` warning records the session anomaly.
+A domain update reads after LOCK in the same stateful session. That read exposed the socket
+routing problem in the Cloud Connector path.
 
 ### Authentication Flow
-
-**Direct Connection (Basic):**
-
-```
-Client → cloud-llm-hub → ABAP System
-         │
-         └─ Authorization: Basic base64(user:pass)
-```
-
-**Direct Connection (JWT):**
-
-```
-Client → cloud-llm-hub → ABAP System
-         │
-         └─ Authorization: Bearer eyJhbGci...
-```
 
 **BTP Destination (OAuth2ClientCredentials):**
 
@@ -522,76 +209,26 @@ User → BTP → cloud-llm-hub → BTP Destination Service
 
 ### Token Management
 
-**Important:** `cloud-llm-hub` does **NOT** implement token refresh functionality. Token management is handled differently depending on connection type:
+The BTP Destination service handles technical token acquisition and refresh.
+For user-dependent authentication, the caller provides a current hub bearer
+token.
 
-**BTP Destination:**
+## Usage examples
 
-- Token management is **automatic via BTP infrastructure**
-- BTP Destination Service handles token acquisition, refresh, and lifecycle
-- No refresh token needed - BTP manages everything
-- Tokens are automatically refreshed by BTP when needed
+### Local development
 
-**Direct JWT Connection:**
+Define a named destination in the Cloud SDK `destinations` environment
+variable and select it through `X-SAP-Destination`. See
+[Local development](../development/LOCAL_RUN.md) for a complete example.
 
-- Token refresh is **client's responsibility**
-- `cloud-llm-hub` does **NOT** accept or process refresh tokens
-- Clients must refresh tokens themselves and send new JWT token in each request
-- No automatic token refresh is performed by cloud-llm-hub
-
-**Why this design?**
-
-- **Separation of concerns:** Token refresh logic belongs to authentication layer (BTP or client), not to MCP proxy
-- **Production-ready:** In production on BTP, token management is handled by BTP infrastructure
-- **Client control:** Clients have full control over token lifecycle and refresh timing
-- **No duplication:** Avoids duplicating token refresh logic that already exists in mcp-abap-adt or BTP
-
----
-
-## 💡 Usage Examples
-
-### Example 1: Local Development (stdio mode)
-
-**.env file:**
-
-```bash
-SAP_URL=https://my-s4hana.com:443
-SAP_AUTH_TYPE=basic
-SAP_USERNAME=DEVELOPER
-SAP_PASSWORD=SecretPass123
-SAP_CLIENT=100
-```
-
-**Run:**
-
-```bash
-cd submodules/mcp-abap-adt
-npm run build
-node dist/index.js --transport=stdio
-```
-
-**Cline MCP Config:**
-
-```json
-{
-  "mcpServers": {
-    "abap-adt": {
-      "command": "node",
-      "args": ["/path/to/mcp-abap-adt/dist/index.js", "--transport=stdio"]
-    }
-  }
-}
-```
-
----
-
-### Example 2: BTP Cloud Production
+### BTP deployment
 
 **BTP Destination (created in Cockpit):**
 
 ```
-Name: PROD_S4HANA
+Name: SAP_CLOUD
 Type: HTTP
-URL: https://prod-s4hana.mycompany.com:443
+URL: https://sap-cloud.example.com:443
 ProxyType: Internet
 Authentication: OAuth2ClientCredentials
 tokenServiceURL: https://myapp.authentication.eu10.hana.ondemand.com/oauth/token
@@ -601,31 +238,37 @@ Additional Properties:
   sap-client=100
 ```
 
-**HTTP Request to cloud-llm-hub:**
+**HTTP Request to cloud-llm-hub**
+
+Use the [session lifecycle](../usage/MCP_CONNECTION.md#connection-flow) for
+both destination types below. Call `session_open` on the selected destination,
+copy its key to `x-clh-session` for `execute_step`, then use `session_close`
+with that key after the step.
 
 ```http
-POST /mcp/stream/http
+POST /mcp/agent/stream/http
 Host: cloud-llm-hub.cfapps.eu10.hana.ondemand.com
 Content-Type: application/json
-X-SAP-Destination: PROD_S4HANA
+Accept: application/json, text/event-stream
+X-SAP-Destination: <destination-name>
 X-SAP-Client: 100
 Authorization: Bearer <user-jwt-token>
+x-clh-session: <hub-session-key>
 
 {
   "jsonrpc": "2.0",
+  "id": 1,
   "method": "tools/call",
   "params": {
-    "name": "get_class",
-    "arguments": {
-      "class_name": "ZCL_MY_CLASS"
-    }
+    "name": "execute_step",
+    "arguments": { "task": "Summarize class ZCL_MY_CLASS." }
   }
 }
 ```
 
 **What happens:**
 
-1. cloud-llm-hub receives request with header `X-SAP-Destination: PROD_S4HANA`
+1. cloud-llm-hub receives request with header `X-SAP-Destination: <destination-name>`
 2. `destinationResolver` resolves destination via BTP Destination Service
 3. `CloudSdkAbapConnection` is created with destination name
 4. Cloud SDK automatically:
@@ -637,12 +280,12 @@ Authorization: Bearer <user-jwt-token>
 
 ---
 
-### Example 3: On-Premise via Cloud Connector
+### On-premise via Cloud Connector
 
 **BTP Destination:**
 
 ```
-Name: ONPREM_ECC
+Name: SAP_ONPREM
 Type: HTTP
 URL: http://sapecc.internal:8000
 ProxyType: OnPremise  ← IMPORTANT!
@@ -667,17 +310,22 @@ Access Control: Allow /sap/bc/adt/*
 **HTTP Request:**
 
 ```http
-POST /mcp/stream/http
-X-SAP-Destination: ONPREM_ECC
+POST /mcp/agent/stream/http
+Content-Type: application/json
+Accept: application/json, text/event-stream
+Authorization: Bearer <user-jwt-token>
+X-SAP-Login: <sap-login>
+X-SAP-Password: <sap-password>
+X-SAP-Destination: <destination-name>
+x-clh-session: <hub-session-key>
 
 {
   "jsonrpc": "2.0",
+  "id": 1,
   "method": "tools/call",
   "params": {
-    "name": "get_program",
-    "arguments": {
-      "program_name": "Z_REPORT_001"
-    }
+    "name": "execute_step",
+    "arguments": { "task": "Summarize report Z_EXAMPLE." }
   }
 }
 ```
@@ -692,80 +340,15 @@ X-SAP-Destination: ONPREM_ECC
 
 ---
 
-## 🎓 Best Practices
+## Connection setup and tests
 
-### 1. Connection Type Selection
+Resolve the destination before building the connection. For per-request agent
+calls, use `establishRequestConnection` or `buildConnectionForDestination`
+to apply caller authentication and client overrides. Wrap the agent work in
+the request connection scope and release the SAP session when the work ends.
 
-✅ **DO:**
-
-- Use Direct for local development
-- Use BTP Destination for production
-- Use BTP Destination for On-Premise
-- Test with both types before production deploy
-
-❌ **DON'T:**
-
-- Don't store credentials in code
-- Don't use Direct with hard-coded credentials
-- Don't try to connect to On-Premise without Cloud Connector
-
-### 2. Configuration Management
-
-✅ **DO:**
-
-```typescript
-// Good: Factory pattern
-const connection = await createConnection({
-  destinationName: req.headers['x-sap-destination'],
-  sapConfig: extractedConfig,
-});
-```
-
-❌ **DON'T:**
-
-```typescript
-// Bad: Hard-coded type selection
-const connection = new CloudSdkAbapConnection(...);
-```
-
-### 3. Error Handling
-
-✅ **DO:**
-
-```typescript
-try {
-  const connection = await createConnection(options);
-  const response = await connection.makeAdtRequest({...});
-} catch (error) {
-  if (error.code === 'DESTINATION_NOT_FOUND') {
-    // Fallback to direct connection?
-  }
-  throw error;
-}
-```
-
-### 4. Testing
-
-**Unit Tests:**
-
-```typescript
-// Mock different connection types
-it('should use CloudSdkAbapConnection for destination', async () => {
-  const conn = await createConnection({
-    destinationName: 'TEST_DEST',
-  });
-  expect(conn).toBeInstanceOf(CloudSdkAbapConnection);
-});
-
-it('should use direct connection for sapConfig', async () => {
-  const conn = await createConnection({
-    sapConfig: { url: '...', authType: 'basic' },
-  });
-  expect(conn).not.toBeInstanceOf(CloudSdkAbapConnection);
-});
-```
-
----
+The factory tests cover destination selection. The destination authentication
+and session lifecycle tests exercise SAP caller identity and connection cleanup.
 
 ## 📚 Additional Resources
 
@@ -791,12 +374,7 @@ both use the connection established for the caller.
 Agent long reads run on that request connection and `trackCall` tracks them until
 completion. Lib 24 removes `timeout` from tool schemas. An explicit `timeout` on
 the agent transport returns `agent_timeout_unavailable` before handler execution.
-Raw MCP runs long reads on a fresh connection for the same destination, client
-and credentials. Request cleanup runs `dispose()`, then `terminalClose()` even
-if disposal fails, then `safeStop()` on the injected connection.
-
 The hub has no background-run store. Agent `RuntimeRunClass` and
 `RuntimeRunProgram` calls reject `background: true` with
 `background_runs_unavailable`; their agent discovery schemas omit that option.
-Both transports enforce `assertToolAllowed`; raw `tools/list` is filtered by the
-same policy applied before `tools/call` dispatch.
+The embedded adapter enforces `assertToolAllowed` before dispatch, including calls to tools named explicitly by the model.

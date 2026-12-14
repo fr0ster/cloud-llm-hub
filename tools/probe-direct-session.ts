@@ -1,6 +1,6 @@
 /**
- * Probe: does an ADT stateful chain stay on ONE session over a direct
- * (ProxyType Internet) destination read from the Cloud SDK `destinations` env?
+ * Probe: does an ADT stateful chain stay on ONE session over an Internet
+ * destination read from the Cloud SDK `destinations` env?
  *
  * Usage (a SAP system reachable from this machine; an object in a package YOU
  * own — never a shared read-only package):
@@ -12,7 +12,6 @@
  */
 
 import { createConnection } from '../srv/connections';
-import type { CloudSdkAbapConnection } from '../srv/connections/CloudSdkAbapConnection';
 import { resolveDestinationSapConfig } from '../srv/connections/destinationResolver';
 
 async function main() {
@@ -30,7 +29,7 @@ async function main() {
   const conn = createConnection({
     sapConfig: { ...res.sapConfig, username, password },
     destinationName: res.destinationName,
-  }) as CloudSdkAbapConnection;
+  });
   conn.setSessionType('stateful');
   let handle: string | undefined;
   const statuses: Record<string, number | string> = {};

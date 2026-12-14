@@ -46,7 +46,11 @@ jest.mock('../../srv/lib/dialogue-sessions', () => ({
   ) => ({
     caller,
     destination,
-    factory: { systemType: () => 'onprem' },
+    factory: {
+      systemType: () => 'onprem',
+      withAbapGitRemote: <T>(_remote: object | undefined, run: () => T): T =>
+        run(),
+    },
     session: {
       callTool: async (_name: string, _args: object, options: CallOptions) => {
         require('./helpers/channel-harness').harness.seenOptions.push(options);

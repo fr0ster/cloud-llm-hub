@@ -196,11 +196,13 @@ describe('lazy resolver', () => {
   const declaredConnection = (systemType: 'cloud' | 'onprem') => {
     const conn = connection();
     bindSystemIdentity(conn, {
+      destinationName: 'SAP_DEV',
       systemType,
       sapConfig: {
         url: `https://sap/${sessionId++}`,
         authType: 'basic',
         username: 'USER',
+        password: 'password',
       },
     });
     return conn;
@@ -305,6 +307,7 @@ describe('lazy resolver', () => {
   it('retains cloud kind when a session cannot be cached', async () => {
     const conn = connection();
     bindSystemIdentity(conn, {
+      destinationName: 'SAP_DEV',
       systemType: 'cloud',
       sapConfig: { url: 'https://sap', authType: 'jwt' },
     });

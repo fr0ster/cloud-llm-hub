@@ -105,7 +105,11 @@ const mockSystemType = jest.fn<SystemType, [string]>(() => 'onprem');
 function headlessHandle(toolJournal = () => new Map<string, JournalEntry>()) {
   return {
     destination: 'TEST',
-    factory: { systemType: mockSystemType },
+    factory: {
+      systemType: mockSystemType,
+      withAbapGitRemote: <T>(_remote: object | undefined, run: () => T): T =>
+        run(),
+    },
     session: mockSession,
     caller: sessionCaller1,
     toolJournal,

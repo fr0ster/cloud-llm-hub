@@ -2,7 +2,7 @@
 
 > **TL;DR** — Run `mcp-abap-adt-proxy` on your machine. It handles the login
 > (XSUAA token + your SAP user) and forwards to the deployed `cloud-llm-hub`.
-> Point your MCP client at `http://localhost:3001/mcp/stream/http` — no token or
+> Point your MCP client at `http://localhost:3001/mcp/agent/stream/http` — no token or
 > SAP password in the editor config.
 
 This is for using the **MCP tools** (raw ABAP: read/search/CRUD objects,
@@ -125,11 +125,11 @@ The editor config stays minimal — the proxy adds the auth and SAP headers.
 
 **Cline** — `cline_mcp_settings.json`:
 ```json
-{ "mcpServers": { "cloud-llm-hub": { "url": "http://localhost:3001/mcp/stream/http" } } }
+{ "mcpServers": { "cloud-llm-hub": { "url": "http://localhost:3001/mcp/agent/stream/http" } } }
 ```
 
 **Cursor** — Settings → MCP → Add HTTP server, same URL
-(`http://localhost:3001/mcp/stream/http`).
+(`http://localhost:3001/mcp/agent/stream/http`).
 
 ---
 

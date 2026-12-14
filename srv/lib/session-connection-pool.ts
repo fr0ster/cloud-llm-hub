@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { inspect } from 'node:util';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
@@ -145,6 +146,10 @@ export class SessionConnectionFactory {
   #builder: Builder;
   #userId: string;
   #exposition: ExpositionLevel[] = [];
+  static #abapGitScope = new AsyncLocalStorage<{
+    factory: SessionConnectionFactory;
+    remote: RequestSystem['abapGitRemote'];
+  }>();
   constructor(
     userId: string,
     _key: string,
@@ -187,6 +192,19 @@ export class SessionConnectionFactory {
   }
   get exposition(): ExpositionLevel[] {
     return [...this.#exposition];
+  }
+  get abapGitRemote(): RequestSystem['abapGitRemote'] {
+    const scope = SessionConnectionFactory.#abapGitScope.getStore();
+    return scope?.factory === this ? scope.remote : undefined;
+  }
+  withAbapGitRemote<T>(
+    remote: RequestSystem['abapGitRemote'],
+    run: () => T,
+  ): T {
+    return SessionConnectionFactory.#abapGitScope.run(
+      { factory: this, remote },
+      run,
+    );
   }
   systemType(destination: string) {
     return resolveSystemType(
@@ -283,6 +301,7 @@ interface Entry {
 interface Waiter {
   resolve: (lease: ConnectionLease) => void;
   reject: (error: Error) => void;
+  abapGitRemote: RequestSystem['abapGitRemote'];
   signal?: AbortSignal;
   abort: () => void;
 }
@@ -313,7 +332,10 @@ export class SessionConnectionPool {
     }
     this.#pump();
   }
-  acquire(signal?: AbortSignal): Promise<ConnectionLease> {
+  acquire(
+    signal?: AbortSignal,
+    abapGitRemote?: RequestSystem['abapGitRemote'],
+  ): Promise<ConnectionLease> {
     if (this.#closed)
       return Promise.reject(new Error('Connection pool closed'));
     if (signal?.aborted)
@@ -322,6 +344,7 @@ export class SessionConnectionPool {
       const waiter: Waiter = {
         resolve,
         reject,
+        abapGitRemote,
         signal,
         abort: () => {
           const i = this.#waiters.indexOf(waiter);
@@ -341,11 +364,16 @@ export class SessionConnectionPool {
     if (w) w.signal?.removeEventListener('abort', w.abort);
     return w;
   }
-  #lease(entry: Entry): ConnectionLease {
+  #lease(
+    entry: Entry,
+    abapGitRemote: RequestSystem['abapGitRemote'],
+  ): ConnectionLease {
     entry.busy = true;
     let released = false;
     return {
       ...entry.value,
+      // The pooled connection can outlive the request that acquired it.
+      system: { ...entry.value.system, abapGitRemote },
       version: entry.version,
       release: async (healthy) => {
         if (released) return;
@@ -364,7 +392,8 @@ export class SessionConnectionPool {
     while (this.#waiters.length) {
       const idle = [...this.#entries].find((e) => !e.busy);
       if (idle) {
-        this.#take()?.resolve(this.#lease(idle));
+        const waiter = this.#take();
+        if (waiter) waiter.resolve(this.#lease(idle, waiter.abapGitRemote));
         continue;
       }
       if (

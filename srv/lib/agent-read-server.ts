@@ -1,13 +1,9 @@
-import {
-  BaseMcpServer,
-  type ConnectionContext,
-} from '@mcp-abap-adt/lib/embeddable';
+import { BaseMcpServer } from '@mcp-abap-adt/lib/embeddable';
 import type {
   HandlerContext,
   ToolArgs,
   ToolResultLike,
 } from '@mcp-abap-adt/lib/handlers';
-import { noConnectionContext } from '@mcp-abap-adt/lib/handlers';
 import { NO_IDLE_BOUND } from '@mcp-abap-adt/lib/state';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
@@ -31,15 +27,9 @@ import { connectionSystemType } from './system-identity-cache';
 /**
  * HandlerExporter entries don't implement the envelope recording dispatcher.
  * Reuse the public server dispatcher on an in-process transport for these
- * calls; the server is private to one agent request or a raw session's
- * open envelopes, never shared between destinations or SAP identities.
- * The host owns cancellation; there is no SDK client request timer.
+ * calls for one agent request. The host owns cancellation.
  */
-/** Keep one library server identity for the envelope owner; bind each call's
- * connection to that identity only after the hub checked its SAP identity. */
 class ReadDispatcher extends BaseMcpServer {
-  private readonly injected: Extract<ConnectionContext, { kind: 'injected' }>;
-
   constructor(context: HandlerContext, exposition: ExpositionLevel[]) {
     const options = readOptions();
     super({
@@ -58,15 +48,11 @@ class ReadDispatcher extends BaseMcpServer {
       partsPerEnvelope: options.partsPerEnvelope,
       requestsInFlight: options.requestsInFlight,
     });
-    this.injected = { kind: 'injected', connection: context.connection };
-    this.setConnectionContext(this.injected);
+    this.setConnectionContext({
+      kind: 'injected',
+      connection: context.connection,
+    });
     this.registerHandlers(rawHandlerRegistry(exposition));
-  }
-
-  bind(connection: HandlerContext['connection']): void {
-    // sessionKeyOf compares the connection context by identity, not its
-    // transport. The hub serializes raw calls and verifies SAP identity.
-    this.injected.connection = connection;
   }
 }
 
@@ -139,15 +125,6 @@ export class AgentReadServer {
       jsonrpc: '2.0',
       method: 'notifications/initialized',
     });
-  }
-
-  bind(connection: HandlerContext['connection']): void {
-    this.context.connection = connection;
-    this.server?.bind(connection);
-  }
-
-  unbind(): void {
-    this.bind(noConnectionContext().connection);
   }
 
   async call(name: string, args: ToolArgs): Promise<ToolResultLike> {

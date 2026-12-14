@@ -356,8 +356,9 @@ test('R22 tools open sessions and configure agent MCP', () => {
     resolve('tools/update-cline-connection.js'),
     'utf8',
   );
-  expect(config).toContain("'direct-basic': '/mcp/agent/stream/http'");
-  expect(config).toContain('LLM_AGENT_PLAIN_MCP=true');
+  expect(config).toContain(
+    "const AGENT_MCP_ENDPOINT = '/mcp/agent/stream/http'",
+  );
 });
 test('R25 spec documents pinning', () => {
   expect(

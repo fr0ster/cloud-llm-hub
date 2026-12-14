@@ -31,8 +31,6 @@ export interface SessionConfig {
   storePath: string;
   /** Plain (session-less) calls allowed on the HTTP API. */
   plainApi: boolean;
-  /** Plain (session-less) calls allowed on MCP. */
-  plainMcp: boolean;
 }
 
 function readPositiveInt(
@@ -82,19 +80,7 @@ export function loadSessionConfig(
     store: readStore(env, sessionBackend),
     storePath: env.LLM_AGENT_SESSION_STORE_PATH?.trim() || '.data/sessions.db',
     plainApi: env.LLM_AGENT_PLAIN_API === 'true',
-    plainMcp: env.LLM_AGENT_PLAIN_MCP === 'true',
   };
-}
-
-/**
- * Whether a request may name the SAP system itself (`x-sap-url` with its
- * credentials) instead of a destination (LLM_AGENT_DIRECT_SAP_CONNECTION).
- * Off by default: the hub reaches SAP only through destinations.
- */
-export function directSapAllowed(
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return env.LLM_AGENT_DIRECT_SAP_CONNECTION === 'true';
 }
 
 let cached: SessionConfig | undefined;

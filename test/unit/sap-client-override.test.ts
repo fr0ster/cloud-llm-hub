@@ -2,9 +2,8 @@
  * The SAP client (mandant) follows the same precedence as the system kind:
  * the request's `x-sap-client` wins over the destination's `sap-client`, which
  * applies when no header is sent. Checked on each channel's config path:
- * - raw MCP route — `extractSapContext` (mcp-manager.ts);
  * - /v1/chat/completions and /v1/messages — `establishRequestConnection`;
- * - execute_step — `buildConnectionForDestination` (agent-mcp.ts).
+ * - dialogue sessions — `buildConnectionForDestination` (lib/background-connection.ts).
  * Each path also refuses an unknown `x-sap-system-type` before building a
  * connection.
  */
@@ -45,10 +44,9 @@ jest.mock('../../srv/connections/connectionFactory', () => {
   };
 });
 
-import type { Request, Response } from 'express';
-import { buildConnectionForDestination } from '../../srv/agent-mcp';
+import express, { type Request, type Response } from 'express';
+import { buildConnectionForDestination } from '../../srv/lib/background-connection';
 import { establishRequestConnection } from '../../srv/lib/request-connection';
-import { extractSapContext } from '../../srv/mcp-manager';
 
 const creds = {
   'x-sap-destination': 'DEST',
@@ -56,21 +54,21 @@ const creds = {
   'x-sap-password': 'secret',
 };
 const req = (headers: Record<string, string>) =>
-  ({ headers }) as unknown as Request;
+  Object.assign(Object.create(express.request) as Request, { headers });
 
 function fakeRes() {
-  const res = {
-    status: 0,
+  const res = Object.assign(Object.create(express.response) as Response, {
+    statusCode: 0,
     body: '',
     writeHead(code: number) {
-      res.status = code;
+      res.statusCode = code;
       return res;
     },
     end(payload: string) {
       res.body = payload;
       return res;
     },
-  };
+  });
   return res;
 }
 
@@ -78,26 +76,11 @@ beforeEach(() => {
   built.length = 0;
 });
 
-describe('raw MCP route — extractSapContext', () => {
-  it('x-sap-client overrides the destination client', async () => {
-    const ctx = await extractSapContext(
-      req({ ...creds, 'x-sap-client': '999' }),
-    );
-    expect(ctx.sapConfig.client).toBe('999');
-  });
-
-  it('the destination client applies without the header', async () => {
-    const ctx = await extractSapContext(req(creds));
-    expect(ctx.sapConfig.client).toBe('100');
-    expect(ctx.systemType).toBe('onprem');
-  });
-});
-
 describe('/v1 channels — establishRequestConnection', () => {
   it('x-sap-client overrides the destination client', async () => {
     const r = await establishRequestConnection(
       req({ ...creds, 'x-sap-client': '999' }),
-      fakeRes() as unknown as Response,
+      fakeRes(),
       'DEST',
     );
     expect(r.handled).toBe(false);
@@ -105,11 +88,7 @@ describe('/v1 channels — establishRequestConnection', () => {
   });
 
   it('the destination client applies without the header', async () => {
-    await establishRequestConnection(
-      req(creds),
-      fakeRes() as unknown as Response,
-      'DEST',
-    );
+    await establishRequestConnection(req(creds), fakeRes(), 'DEST');
     expect(built[0].sapConfig.client).toBe('100');
   });
 
@@ -117,17 +96,17 @@ describe('/v1 channels — establishRequestConnection', () => {
     const res = fakeRes();
     const r = await establishRequestConnection(
       req({ ...creds, 'x-sap-system-type': 'bogus' }),
-      res as unknown as Response,
+      res,
       'DEST',
     );
     expect(r.handled).toBe(true);
-    expect(res.status).toBe(400);
+    expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).error.type).toBe('INVALID_SYSTEM_TYPE');
     expect(built).toHaveLength(0);
   });
 });
 
-describe('execute_step — buildConnectionForDestination', () => {
+describe('dialogue sessions — buildConnectionForDestination', () => {
   it('x-sap-client overrides the destination client', async () => {
     const b = await buildConnectionForDestination(
       req({ ...creds, 'x-sap-client': '999' }),

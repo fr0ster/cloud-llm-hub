@@ -132,8 +132,11 @@ Both files use variables at the top that you can customize:
 
 ### MCP Streaming (Express)
 
-- `GET /mcp/stream/sse` - Server-Sent Events transport
-- `POST /mcp/stream/http` - NDJSON streaming transport
+- `POST /mcp/agent/stream/http` - Agent MCP over Streamable HTTP
+
+Send the session-open request before the execute-step request. Copy the
+`session` key from the JSON text in `result.content[0].text` into `@hubSession`
+and send the session-close request when finished, including after a failed step.
 
 ### Auth Service (OData V4)
 
@@ -181,11 +184,11 @@ Content-Type: application/json
 ### Test MCP Stream HTTP (Local)
 
 ```http
-POST http://localhost:4004/mcp/stream/http
+POST http://localhost:4004/mcp/agent/stream/http
 Authorization: Basic YWxpY2U6
 Content-Type: application/json
 X-SAP-Destination: SAP_DEV_DEST
-X-MCP-Timeout: 60000
+Accept: application/json, text/event-stream
 
 {"jsonrpc":"2.0","id":"1","method":"tools/list"}
 ```

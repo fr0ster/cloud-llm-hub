@@ -57,7 +57,7 @@ const pending = new Map<string, Promise<SystemIdentity>>();
 
 interface SystemIdentityInput {
   sapConfig: SapConfig;
-  destinationName?: string;
+  destinationName: string;
   authenticationType?: string;
   jwt?: string;
 }
@@ -69,7 +69,7 @@ function systemIdentityDetails(
   input: SystemIdentityInput,
 ): { parts: IdentityParts; expiresAt: number } | undefined {
   const { sapConfig, destinationName, authenticationType, jwt } = input;
-  if (!sapConfig.url) return undefined;
+  if (!destinationName || !sapConfig.url) return undefined;
   let systemUrl: string;
   try {
     const url = new URL(sapConfig.url);
@@ -91,15 +91,7 @@ function systemIdentityDetails(
   let principal: string | undefined;
   let userToken: string | undefined;
   const login = sapConfig.username?.trim().toUpperCase();
-  if (!destinationName) {
-    if (sapConfig.authType === 'basic' && login) {
-      principal = `basic:${login}`;
-    } else if (sapConfig.authType === 'jwt') {
-      userToken = sapConfig.jwtToken;
-    } else {
-      return undefined;
-    }
-  } else if (sapConfig.username || sapConfig.password) {
+  if (sapConfig.username || sapConfig.password) {
     // CloudSdkAbapConnection sends Basic only when BOTH credentials exist.
     if (sapConfig.authType !== 'basic' || !login || !sapConfig.password)
       return undefined;
@@ -138,12 +130,7 @@ function systemIdentityDetails(
     }
   }
   return {
-    parts: [
-      systemUrl,
-      sapConfig.client ?? '',
-      destinationName ?? '',
-      principal,
-    ],
+    parts: [systemUrl, sapConfig.client ?? '', destinationName, principal],
     expiresAt,
   };
 }
@@ -164,7 +151,6 @@ export function bindSystemIdentity(
   connection: IAbapConnection,
   input: SystemIdentityInput & {
     systemType?: SystemType;
-    jwtFromHubBearer?: boolean;
   },
 ): void {
   const identity = systemIdentityDetails(input);
@@ -178,11 +164,7 @@ export function bindSystemIdentity(
     session,
     systemType,
     identityParts: identity?.parts,
-    // `jwt` is the hub bearer at every call site: a SAP token equal to it is
-    // the hub caller's own, any other (x-sap-jwt-token) keeps its hash.
-    jwtFromHubBearer:
-      input.jwtFromHubBearer ??
-      (!!input.jwt && input.sapConfig.jwtToken === input.jwt),
+    jwtFromHubBearer: !!input.jwt && input.sapConfig.jwtToken === input.jwt,
   });
 }
 

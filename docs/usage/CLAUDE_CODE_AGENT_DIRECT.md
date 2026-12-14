@@ -135,7 +135,9 @@ Changes in the `oauth` block (for example `scopes`) do not change the hash; they
 1. Restart `claude` in the terminal with the variables set.
 2. Approve the project server.
 3. `/mcp` → `sap-agent-direct` → Authenticate, and sign in in the browser.
-4. Check: call `list_destinations`, then `execute_step` with a read, for example "show the definition of table T000".
+4. Call `list_destinations` and use the selected destination in `session_open`.
+5. Call `execute_step` with the returned key in its `session` argument and a read task such as "show the definition of table T000".
+6. Call `session_close` with the same key.
 
 If you changed `scopes`, use Re-authenticate: the stored token carries the old scope set.
 

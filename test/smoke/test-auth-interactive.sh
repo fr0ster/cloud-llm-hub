@@ -57,165 +57,35 @@ else
 fi
 echo ""
 
-# SSE Tests
-print_header "SSE Endpoint Authorization Tests"
+# Agent MCP authorization
+print_header "Agent MCP authorization"
+rpc='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
-# Test 2: SSE without auth
-print_test "SSE without Authorization header (expect 401)"
-HTTP_CODE=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
-    -H "Accept: text/event-stream" \
-    "$BASE_URL/mcp/stream/sse")
-if [ "$HTTP_CODE" = "401" ]; then
-    print_success "Correctly rejected: $HTTP_CODE"
-    echo "Response: $(cat /tmp/response.txt)"
-else
-    print_error "Expected 401, got: $HTTP_CODE"
-    cat /tmp/response.txt
-fi
-echo ""
+check_mcp() {
+    local label="$1"
+    local expected="$2"
+    shift 2
+    local status
+    status=$(curl -sS -o /tmp/response.txt -w "%{http_code}" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/json, text/event-stream" \
+        "$@" --data "$rpc" "$BASE_URL/mcp/agent/stream/http")
+    if [[ "$status" =~ ^($expected)$ ]]; then
+        print_success "$label: HTTP $status"
+    else
+        print_error "$label: expected $expected, got HTTP $status"
+        FAILED=1
+    fi
+}
 
-# Test 3: SSE with alice
-print_test "SSE with alice (admin - expect 200)"
-print_info "Authorization: Basic $alice_creds"
-timeout 3 curl -N -s \
-    -H "Accept: text/event-stream" \
-    -H "Authorization: Basic $alice_creds" \
-    -w "\nHTTP: %{http_code}\n" \
-    "$BASE_URL/mcp/stream/sse" > /tmp/sse-alice.txt 2>&1 || true
-
-if grep -q "retry: 15000" /tmp/sse-alice.txt; then
-    print_success "Connection established, received retry hint"
-    echo "First few lines:"
-    head -n 5 /tmp/sse-alice.txt
-else
-    print_error "Did not receive expected SSE stream"
-    cat /tmp/sse-alice.txt
-fi
-echo ""
-
-# Test 4: SSE with bob
-print_test "SSE with bob (connector - expect 200)"
-print_info "Authorization: Basic $bob_creds"
-timeout 3 curl -N -s \
-    -H "Accept: text/event-stream" \
-    -H "Authorization: Basic $bob_creds" \
-    "$BASE_URL/mcp/stream/sse" > /tmp/sse-bob.txt 2>&1 || true
-
-if grep -q "retry: 15000" /tmp/sse-bob.txt; then
-    print_success "Connection established for bob"
-else
-    print_error "Failed to establish connection for bob"
-    head -n 10 /tmp/sse-bob.txt
-fi
-echo ""
-
-# Test 5: SSE with unknown user
-print_test "SSE with unknown user (expect 403)"
-print_info "Authorization: Basic $unknown_creds"
-HTTP_CODE=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
-    -H "Accept: text/event-stream" \
-    -H "Authorization: Basic $unknown_creds" \
-    "$BASE_URL/mcp/stream/sse")
-if [ "$HTTP_CODE" = "403" ]; then
-    print_success "Correctly forbidden: $HTTP_CODE"
-else
-    print_error "Expected 403, got: $HTTP_CODE"
-    cat /tmp/response.txt
-fi
-echo ""
-
-# Stream-HTTP Tests
-print_header "Stream-HTTP Endpoint Authorization Tests"
-
-# Test 6: Stream-HTTP without auth
-print_test "Stream-HTTP without Authorization header (expect 401)"
-HTTP_CODE=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
-    -X POST \
-    -H "Content-Type: application/x-ndjson" \
-    --data '{"test":"data"}' \
-    "$BASE_URL/mcp/stream/http")
-if [ "$HTTP_CODE" = "401" ]; then
-    print_success "Correctly rejected: $HTTP_CODE"
-    echo "Response: $(cat /tmp/response.txt)"
-else
-    print_error "Expected 401, got: $HTTP_CODE"
-    cat /tmp/response.txt
-fi
-echo ""
-
-# Test 7: Stream-HTTP with alice
-print_test "Stream-HTTP with alice (admin - expect 200 or 502)"
-print_info "Authorization: Basic $alice_creds"
-echo '{"command":"test","user":"alice"}' | \
-HTTP_CODE=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
-    -X POST \
-    -H "Content-Type: application/x-ndjson" \
-    -H "Authorization: Basic $alice_creds" \
-    --data-binary @- \
-    "$BASE_URL/mcp/stream/http")
-
-if [ "$HTTP_CODE" = "200" ]; then
-    print_success "Request accepted: $HTTP_CODE"
-    echo "Response:"
-    cat /tmp/response.txt | head -c 200
-    echo ""
-elif [ "$HTTP_CODE" = "502" ] || [ "$HTTP_CODE" = "500" ]; then
-    print_info "Proxy accepted request ($HTTP_CODE) - upstream may not be running"
-else
-    print_error "Expected 200/502, got: $HTTP_CODE"
-    cat /tmp/response.txt
-fi
-echo ""
-
-# Test 8: Stream-HTTP with bob
-print_test "Stream-HTTP with bob (connector - expect 200 or 502)"
-print_info "Authorization: Basic $bob_creds"
-echo '{"command":"test","user":"bob"}' | \
-HTTP_CODE=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
-    -X POST \
-    -H "Content-Type: application/x-ndjson" \
-    -H "Authorization: Basic $bob_creds" \
-    --data-binary @- \
-    "$BASE_URL/mcp/stream/http")
-
-if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "502" ] || [ "$HTTP_CODE" = "500" ]; then
-    print_success "Request accepted: $HTTP_CODE"
-else
-    print_error "Expected 200/502, got: $HTTP_CODE"
-    cat /tmp/response.txt
-fi
-echo ""
-
-# Test 9: Stream-HTTP with unknown user
-print_test "Stream-HTTP with unknown user (expect 403)"
-print_info "Authorization: Basic $unknown_creds"
-HTTP_CODE=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
-    -X POST \
-    -H "Content-Type: application/x-ndjson" \
-    -H "Authorization: Basic $unknown_creds" \
-    --data '{"test":"data"}' \
-    "$BASE_URL/mcp/stream/http")
-if [ "$HTTP_CODE" = "403" ]; then
-    print_success "Correctly forbidden: $HTTP_CODE"
-else
-    print_error "Expected 403, got: $HTTP_CODE"
-    cat /tmp/response.txt
-fi
-echo ""
-
-# Summary
-print_header "Test Summary"
-echo "All authorization tests completed!"
-echo ""
-print_info "Credentials used:"
-echo "  alice: $alice_creds"
-echo "  bob:   $bob_creds"
-echo "  unknown: $unknown_creds"
-echo ""
-print_info "Check server logs for detailed authorization flow"
-echo ""
+FAILED=0
+check_mcp "Anonymous" "401|403"
+check_mcp "Alice" "200" -H "Authorization: Basic $alice_creds"
+check_mcp "Bob" "200" -H "Authorization: Basic $bob_creds"
+check_mcp "Unknown user" "401|403" -H "Authorization: Basic $unknown_creds"
 
 # Cleanup
-rm -f /tmp/response.txt /tmp/sse-alice.txt /tmp/sse-bob.txt
+rm -f /tmp/response.txt
 
 print_success "Testing complete! 🎉"
+exit "$FAILED"

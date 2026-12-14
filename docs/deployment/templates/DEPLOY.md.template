@@ -22,7 +22,7 @@
 | Chat UI | `https://<APPROUTER_HOST>.<CF_LANDSCAPE>/chat/webapp/index.html` |
 | Chat API (OpenAI) | `https://<APPROUTER_HOST>.<CF_LANDSCAPE>/v1/chat/completions` |
 | Anthropic API | `https://<APPROUTER_HOST>.<CF_LANDSCAPE>/v1/messages` |
-| MCP Stream-HTTP | `https://<APPROUTER_HOST>.<CF_LANDSCAPE>/mcp/stream/http` |
+| MCP Stream-HTTP | `https://<APPROUTER_HOST>.<CF_LANDSCAPE>/mcp/agent/stream/http` |
 | Models | `https://<APPROUTER_HOST>.<CF_LANDSCAPE>/v1/models` |
 | Token page | `https://<APPROUTER_HOST>.<CF_LANDSCAPE>/chat/webapp/token.html` |
 

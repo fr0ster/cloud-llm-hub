@@ -46,15 +46,14 @@ curl -O https://raw.githubusercontent.com/fr0ster/cloud-llm-hub/main/tools/updat
 
 # Generate configuration for Cline
 node update-cline-connection.js --template cloud-destination \
-  --connection my-sap-system \
+  --connection sap-dev \
   --mcp-app cloud-llm-hub \
-  --service-key-file mcpXsuaa=./keys/mcp-xsuaa.json \
-  --service-key-file sapAbap=./keys/sap-abap.json
+  --service-key-file mcpXsuaa=./keys/mcp-xsuaa.json
 ```
 
 #### Option B: Manual Configuration
 
-Copy the template from `docs/templates/mcp-config/` and fill in your values.
+Copy [the Cline destination template](../templates/mcp-config/cloud-destination.yaml) and fill in your hub endpoint, authorization and destination name.
 
 ### Step 4: Connect Your Client
 
@@ -64,7 +63,7 @@ Copy the template from `docs/templates/mcp-config/` and fill in your values.
 {
   "mcpServers": {
     "sap-system": {
-      "url": "https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http",
+      "url": "https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http",
       "type": "streamableHttp",
       "headers": {
         "Authorization": "Bearer YOUR_XSUAA_TOKEN",
@@ -78,9 +77,11 @@ Copy the template from `docs/templates/mcp-config/` and fill in your values.
 **For Claude Desktop:**
 
 Use a client configuration that supports Stream-HTTP and points to
-`https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http`.
+`https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http`.
 
-**That's it!** You're now connected to your SAP ABAP system via MCP.
+Open a hub session with `session_open` before using `execute_step`. Pass the
+returned key as `x-clh-session` or the tool's `session` argument, then call
+`session_close` when you finish. See the [MCP connection flow](MCP_CONNECTION.md#connection-flow).
 
 ## 🎨 Common Use Cases
 
@@ -153,11 +154,10 @@ node tools/update-cline-connection.js \
   --template cloud-destination \
   --connection sap-dev \
   --mcp-app cloud-llm-hub \
-  --service-key-file mcpXsuaa=./service-keys/mcp-xsuaa.json \
-  --service-key-file sapAbap=./service-keys/sap-abap.json
+  --service-key-file mcpXsuaa=./service-keys/mcp-xsuaa.json
 
-# 2. Copy generated config to Cline settings
-# The script automatically updates ~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json
+# 2. Review sap-dev.yaml and apply it to your Cline settings
+node tools/update-cline-connection.js --config sap-dev.yaml
 
 # 3. Restart VS Code
 # Cline will automatically connect to your SAP system
@@ -198,10 +198,9 @@ jobs:
           node update-cline-connection.js \
             --connection sap-ci \
             --settings .github/.cline-settings.json \
-            --sap-token ${{ secrets.SAP_JWT_TOKEN }} \
+            --destination-name SAP_DEV \
             --mcp-token ${{ secrets.MCP_XSUAA_TOKEN }}
         env:
-          SAP_JWT_TOKEN: ${{ secrets.SAP_JWT_TOKEN }}
           MCP_XSUAA_TOKEN: ${{ secrets.MCP_XSUAA_TOKEN }}
 
       - name: Run Code Analysis
@@ -221,12 +220,9 @@ analyze:
     - |
       node update-cline-connection.js \
         --connection sap-ci \
-        --sap-token $SAP_JWT_TOKEN \
+        --destination-name SAP_DEV \
         --mcp-token $MCP_XSUAA_TOKEN
     - node scripts/analyze-changes.js
-  variables:
-    SAP_JWT_TOKEN: $SAP_JWT_TOKEN
-    MCP_XSUAA_TOKEN: $MCP_XSUAA_TOKEN
 ```
 
 **Benefits:**
@@ -240,19 +236,26 @@ analyze:
 
 **HTTP Request Node Configuration:**
 
-1. **Create HTTP Request Node:**
+1. **Open a hub session.** Use an HTTP Request node with the endpoint and
+   headers below, omitting `x-clh-session`. Send a `tools/call` with
+   `"params":{"name":"session_open","arguments":{}}`. Parse the `session` key
+   from the JSON text in `result.content[0].text` and pass it to the next node.
+
+2. **Configure the execute step HTTP Request node.**
    - Method: `POST`
-   - URL: `https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http`
+   - URL: `https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http`
    - Headers:
      ```json
      {
        "Authorization": "Bearer {{ $env.MCP_XSUAA_TOKEN }}",
-       "X-SAP-Destination": "SAP_ABAP_DESTINATION",
-       "Content-Type": "application/json"
+       "X-SAP-Destination": "<destination-name>",
+       "Content-Type": "application/json",
+       "Accept": "application/json, text/event-stream",
+       "x-clh-session": "{{ $json.session }}"
      }
      ```
 
-2. **MCP Request Body:**
+3. **Send the MCP request body.**
 
    ```json
    {
@@ -260,24 +263,20 @@ analyze:
      "id": 1,
      "method": "tools/call",
      "params": {
-       "name": "GetObjectList",
-       "arguments": {
-         "objectType": "CLAS",
-         "package": "Z_MY_PACKAGE"
-       }
+       "name": "execute_step",
+       "arguments": { "task": "List classes in package Z_EXAMPLE." }
      }
    }
    ```
 
-3. **Response Handling:**
-   - Parse JSON response
-   - Extract `result` field
-   - Use in subsequent nodes
+4. **Close the hub session.** On both success and failure, send a `tools/call`
+   for `session_close` with the same key in `arguments.session`. Process the
+   step's `result` after closing.
 
 **Workflow Example:**
 
 ```
-Trigger → HTTP Request (MCP) → Process Results → Send Notification
+Trigger → Open Session → Execute Step → Close Session → Process Result
 ```
 
 **Benefits:**
@@ -294,29 +293,39 @@ Trigger → HTTP Request (MCP) → Process Results → Send Notification
 **Stream-HTTP Example:**
 
 ```javascript
-const response = await fetch('https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http', {
-  method: 'POST',
-  headers: {
-    Authorization: 'Bearer YOUR_TOKEN',
-    'X-SAP-Destination': 'SAP_ABAP_DESTINATION',
-    'Content-Type': 'application/json',
-  },
-  body: JSON.stringify({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: {
-      name: 'GetObjectList',
-      arguments: { objectType: 'CLAS' },
+const endpoint = 'https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http';
+async function call(id, name, args, session) {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer YOUR_TOKEN',
+      'X-SAP-Destination': '<destination-name>',
+      Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json',
+      ...(session && { 'x-clh-session': session }),
     },
-  }),
-});
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  const body = await response.json();
+  if (!response.ok || body.error || body.result?.isError) {
+    throw new Error(`${name} failed (HTTP ${response.status})`);
+  }
+  return body.result;
+}
 
-const reader = response.body.getReader();
-while (true) {
-  const { done, value } = await reader.read();
-  if (done) break;
-  console.log('Chunk:', new TextDecoder().decode(value));
+const opened = await call(1, 'session_open', {});
+const { session } = JSON.parse(opened.content[0].text);
+try {
+  console.log(await call(2, 'execute_step', {
+    task: 'List classes in package Z_EXAMPLE.',
+  }, session));
+} finally {
+  await call(3, 'session_close', { session });
 }
 ```
 
@@ -376,14 +385,14 @@ Cloud LLM Hub provides access to all MCP tools from the underlying ABAP ADT serv
 
 ## 📚 Next Steps
 
-1. **Explore Templates:** Check `docs/templates/mcp-config/` for ready-to-use configurations
+1. **Explore Templates:** Start with the [Cline destination template](../templates/mcp-config/cloud-destination.yaml)
 2. **Test Integration:** Use `npm test` to verify your setup
 
 ## 🆘 Need Help?
 
 - **Documentation:** Check `docs/` folder for detailed guides
 - **Examples:** See `docs/examples/` for configuration samples
-- **Templates:** Use `docs/templates/mcp-config/` for quick starts
+- **Templates:** [Cline destination template](../templates/mcp-config/cloud-destination.yaml)
 - **Issues:** Open an issue on GitHub
 
 ## 🎉 You're All Set!

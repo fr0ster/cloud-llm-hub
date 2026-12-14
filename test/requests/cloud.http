@@ -81,45 +81,63 @@ Content-Type: application/json
 # MCP Streaming Endpoints (Express)
 ##########################################
 
-### MCP Stream SSE (Server-Sent Events)
-GET {{baseUrl}}/mcp/stream/sse
-Authorization: {{authBearer}}
-Accept: text/event-stream
-
-### MCP Stream HTTP (NDJSON) - Ping
-POST {{baseUrl}}/mcp/stream/http
+### Agent MCP - Ping
+POST {{baseUrl}}/mcp/agent/stream/http
 Authorization: {{authBearer}}
 Content-Type: application/json
-X-MCP-Timeout: 60000
+Accept: application/json, text/event-stream
 
 {"jsonrpc":"2.0","id":"1","method":"ping"}
 
-### MCP Stream HTTP - Initialize
-POST {{baseUrl}}/mcp/stream/http
+### Agent MCP - Initialize
+POST {{baseUrl}}/mcp/agent/stream/http
 Authorization: {{authBearer}}
 Content-Type: application/json
 X-SAP-Destination: {{destination}}
-X-MCP-Timeout: 60000
+Accept: application/json, text/event-stream
 
 {"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test-client","version":"1.0.0"}}}
 
-### MCP Stream HTTP - List Tools
-POST {{baseUrl}}/mcp/stream/http
+### Agent MCP - List Tools
+POST {{baseUrl}}/mcp/agent/stream/http
 Authorization: {{authBearer}}
 Content-Type: application/json
 X-SAP-Destination: {{destination}}
-X-MCP-Timeout: 60000
+Accept: application/json, text/event-stream
 
 {"jsonrpc":"2.0","id":"2","method":"tools/list"}
 
-### MCP Stream HTTP - Get Includes List
-POST {{baseUrl}}/mcp/stream/http
+### Agent MCP - Open the hub session before executing a step
+# @name openHubSession
+POST {{baseUrl}}/mcp/agent/stream/http
 Authorization: {{authBearer}}
 Content-Type: application/json
 X-SAP-Destination: {{destination}}
-X-MCP-Timeout: 60000
+Accept: application/json, text/event-stream
 
-{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"name":"GetIncludesList","arguments":{"objectName":"ZCL_TEST","objectType":"CLAS"}}}
+{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"name":"session_open","arguments":{"destination":"{{destination}}"}}}
+
+### Copy session from the JSON text in result.content[0].text
+@hubSession = <paste-session-key-here>
+
+### Agent MCP - Execute a step
+POST {{baseUrl}}/mcp/agent/stream/http
+Authorization: {{authBearer}}
+Content-Type: application/json
+X-SAP-Destination: {{destination}}
+Accept: application/json, text/event-stream
+x-clh-session: {{hubSession}}
+
+{"jsonrpc":"2.0","id":"4","method":"tools/call","params":{"name":"execute_step","arguments":{"task":"List the includes of class ZCL_TEST."}}}
+
+### Agent MCP - Close the hub session even if the step failed
+POST {{baseUrl}}/mcp/agent/stream/http
+Authorization: {{authBearer}}
+Content-Type: application/json
+X-SAP-Destination: {{destination}}
+Accept: application/json, text/event-stream
+
+{"jsonrpc":"2.0","id":"5","method":"tools/call","params":{"name":"session_close","arguments":{"session":"{{hubSession}}"}}}
 
 ##########################################
 # Auth Service (OData V4)

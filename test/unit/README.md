@@ -6,7 +6,7 @@ Unit tests for Cloud LLM Hub components.
 
 ```
 test/unit/
-├── mcp-manager.test.ts          # MCP Manager tests
+├── execute-step-channel.test.ts # Agent MCP execution tests
 ├── destination-resolver.test.ts  # Destination resolver tests
 ├── connection.test.ts            # Connection handler tests
 └── __mocks__/                    # Mock implementations
@@ -27,7 +27,7 @@ npm run test:unit:watch
 npm run test:unit:coverage
 
 # Run specific test file
-npm run test:unit -- mcp-manager.test.ts
+npm run test:unit -- --runTestsByPath test/unit/execute-step-channel.test.ts --maxWorkers=1
 ```
 
 ## 📝 Writing Unit Tests
@@ -63,5 +63,5 @@ describe('Module Name', () => {
 
 ## 📚 See Also
 
-- [Testing Guide](../docs/contributors/TESTING.md) - Complete testing documentation
+- [Integration testing](../README.md)
 - [Code Style Guide](../docs/contributors/CODE_STYLE.md) - Coding standards

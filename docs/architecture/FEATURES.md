@@ -99,44 +99,18 @@ Built on SAP CAP with enterprise-grade security.
 - ✅ Production-ready security
 - ✅ Integration with SAP BTP security
 - ✅ No credentials in code
-- ✅ Token management via BTP (for destinations) or client (for direct JWT)
+- ✅ Token management via BTP destinations
 
 ### 3. **Stream-HTTP Transport**
 
-Choose the best transport for your use case.
+The agent MCP uses Streamable HTTP for JSON-RPC requests. Open a hub
+session to share work across calls with `x-clh-session`.
 
-**Note:** SSE is currently disabled in this build.
+### 4. **SAP Destination Support**
 
-**Stream-HTTP:**
-
-- ✅ Request/response model
-- ✅ Session management
-- ✅ Better for CI/CD
-- ✅ Standard HTTP protocol
-
-### 4. **Cloud & On-Premise Support**
-
-Works with any SAP system.
-
-**Cloud Systems:**
-
-- Direct URL connection
-- JWT authentication
-- Token refresh handled by client or BTP
-
-**On-Premise Systems:**
-
-- SAP Cloud Connector integration
-- Destination service support
-- Automatic proxy configuration
-- Location ID management
-
-**Benefits:**
-
-- ✅ Works with any SAP system
-- ✅ No network configuration needed
-- ✅ Automatic connectivity handling
-- ✅ Seamless cloud/on-premise switching
+The hub uses BTP destinations for on-premise, cloud, and legacy SAP systems.
+On-premise destinations use Cloud Connector. Cloud destinations can use
+OAuth through the destination configuration.
 
 ### 5. **Automation Tools**
 
@@ -355,7 +329,7 @@ curl "https://your-app.cfapps.eu10.hana.ondemand.com/odata/v4/mcp-proxy/ProbeDes
 Generate configurations from templates.
 
 ```bash
-node tools/update-cline-connection.js --template cloud-destination > config.yaml
+node tools/update-cline-connection.js --template cloud-destination --template-output config.yaml
 ```
 
 ### 4. **YAML Configuration**
@@ -364,13 +338,16 @@ Manage multiple connections declaratively.
 
 ```yaml
 mcpConnection:
-  endpoint: https://your-app.cfapps.eu10.hana.ondemand.com/mcp/stream/http
+  endpoint: https://your-app.cfapps.eu10.hana.ondemand.com/mcp/agent/stream/http
   auth:
     type: bearer
     token:
       source:
         type: serviceKey
         name: mcpXsuaa
+abapConnection:
+  destination:
+    name: SAP_DEV
 ```
 
 ## 🏆 Why Choose Cloud LLM Hub?

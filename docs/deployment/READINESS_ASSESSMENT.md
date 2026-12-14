@@ -47,7 +47,7 @@ Use this file to turn the returned answers into three outputs:
 | 2.7 | Self-hosted model possible | The escape hatch when 3.2 forbids sending source to a hosted LLM | Confirm the hardware exists and that it is reachable from Cloud Foundry; otherwise it is not an option, only an intention |
 | 2.6 | Native Anthropic or DeepSeek API | **Scenario B**, not C — `LLM_AGENT_PROVIDER` supports `anthropic` and `deepseek` natively, no adapter needed | Do not let "not OpenAI-compatible" push this into Scenario C. Anthropic's native API has no `/chat/completions` and is still supported. But it serves no `/embeddings` either — set `LLM_AGENT_RAG_TYPE: "in-memory"` and scope tool selection as keyword-only (see the note below) |
 | 2.6 | Anything else, not OpenAI-compatible | **Scenario C** — requires an `ILlm` adapter | 1–2 weeks hands-on, 2–4 weeks wall-clock. Discuss with the team before committing to the customer |
-| 2.1 + 2.4 | Neither AI Core nor any usable API | **Hard blocker** | No LLM, no agent. Only the plain MCP proxy surface would work |
+| 2.1 + 2.4 | Neither AI Core nor any usable API | **Hard blocker** | An LLM provider is required for agent execution |
 | 2.5 | Customer will not share the API key | Key management has to be solved before deployment | Options: customer sets it in their own `.mtaext`, or a destination-based indirection. Clarify early |
 | 2.8 | No budget owner for tokens | Predictable escalation right after go-live | Get a named owner and a rough monthly ceiling in writing |
 | 2.9 | Tight rate limits | Concurrent users (5.5) may exceed them | Sanity-check: one agent request can trigger several LLM calls plus tool iterations |
@@ -102,7 +102,7 @@ for answers to 3.2 and 3.3 in the very first conversation.
 |---|--------|---------------|--------|
 | 4.1 | No system in scope yet | We can still deploy — UI and LLM work, MCP tools do not | Useful for an early demo. Set `LLM_AGENT_MCP_DESTINATION` later and redeploy |
 | 4.2 | On-premise | Cloud Connector is on the critical path | Confirm 4.3; add 2–4 hours, more if the Cloud Connector team is a separate organization |
-| 4.2 | SAP BTP ABAP environment | Simplest case — no Cloud Connector needed | Direct destination, Internet proxy type, additional property `SAP_SYSTEM_TYPE=cloud` (the hub never derives the system type from the proxy type) |
+| 4.2 | SAP BTP ABAP environment | Simplest case — no Cloud Connector needed | Destination with Internet proxy type, additional property `SAP_SYSTEM_TYPE=cloud` (the hub never derives the system type from the proxy type) |
 | 4.3 | Cloud Connector not registered for this subaccount | **Blocker for on-premise access.** Registration is per subaccount — an existing Cloud Connector for another subaccount does not count | Cloud Connector admin registers it; also needs access control for `/sap/bc/adt/**` |
 | 4.4 | ICF service not activated | **Blocker** — no ADT, no tools | Basis activates `/sap/bc/adt` in SICF. That is the only endpoint the runtime uses. Usually fast once the right person is asked |
 | 4.5 | No technical user | Blocker until created | Add 1–4 hours; in regulated environments this can require a formal request |

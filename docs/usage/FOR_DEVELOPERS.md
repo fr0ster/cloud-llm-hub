@@ -6,7 +6,7 @@ What Cloud LLM Hub provides for integration with your services.
 
 - **Intelligent context management.** The hub assembles the agent context per request: RAG artifacts, selected ABAP tools, role-filtered tool inventory, semantic session history, destination context, and request-scoped external tools. Consuming services do not have to build that context pipeline themselves.
 - **Flexible integration surface.** The same hub can be consumed as MCP Streamable-HTTP, OpenAI-compatible Chat Completions, Anthropic-compatible Messages API, Web UI backend, script endpoint, or internal-service backend.
-- **Large ABAP MCP toolset.** Built-in `mcp-abap-adt` integration exposes roughly 149 tools: read/search, where-used, dictionary/source access, runtime dump/log analysis, and CRUD/check/activate operations where the caller's role allows them.
+- **Large ABAP MCP toolset.** Built-in `mcp-abap-adt` integration provides ABAP handlers to the executor: read/search, where-used, dictionary/source access, runtime dump/log analysis, and CRUD/check/activate operations where the caller's role allows them.
 - **SmartAgent on top of MCP.** Services can call the LLM agent instead of driving MCP manually. The hub handles tool selection, RAG retrieval, role filtering, external tools, streaming, and the bounded agent loop.
 - **Request-scoped external MCP/tools.** A consuming service can pass its own tools for one request, including domain actions or calls to service-specific MCP servers, without changing Cloud LLM Hub code.
 - **Reusable RAG context.** Project standards, support findings, design notes, and reusable prompts can be retrieved by the agent instead of being pasted by every service.
@@ -14,9 +14,13 @@ What Cloud LLM Hub provides for integration with your services.
 - **Provider and pipeline abstraction.** Consuming services keep the same API while the hub changes LLM provider, RAG backend, classifier/preprocessor behavior, or iteration limits by deployment configuration.
 - **Managed runtime on BTP.** A consuming service does not have to own SAP destination handling, auth, sessions, streaming, traces, or provider wiring by itself.
 
-## Direct MCP access from your services
+## SAP tasks through agent MCP
 
-Cloud LLM Hub exposes the built-in `mcp-abap-adt` toolset over standard MCP Streamable-HTTP. Any MCP-aware service in your platform can use it as an ABAP-system-aware tool provider — no need to embed an MCP client into each consuming service or to reimplement ABAP-system connectivity.
+Connect to `/mcp/agent/stream/http` and open a hub session with `session_open`.
+Pass its key in `x-clh-session` when calling `execute_step`. The hub's executor
+selects ABAP handlers using the caller's tool permissions and SAP credentials.
+Call `session_close` with the key when you finish. See the
+[MCP connection flow](MCP_CONNECTION.md#connection-flow).
 
 ## Calling the LLM agent through HTTP
 

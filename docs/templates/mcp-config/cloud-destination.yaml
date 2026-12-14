@@ -1,7 +1,7 @@
 # Template: Cloud deployment with ABAP Destination service
 settingsPath: ~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json
 mcpConnection:
-  endpoint: https://<your-approuter-host>/mcp/stream/http
+  endpoint: https://<your-approuter-host>/mcp/agent/stream/http
   definition:
     type: stream
     description: Cloud MCP → ABAP via Destination service
@@ -9,10 +9,9 @@ mcpConnection:
     type: bearer
     token:
       source:
-        type: service | file
-        name: mcpXsuaa # Service name if you read it via cf service-key; remove jsonPath
-        jsonPath: access_token # Point to the token property; remove for local file
+        type: env
+        name: MCP_XSUAA_TOKEN
 abapConnection:
   mode: destination
   destination:
-    name: SAP_CLOUD_DEST
+    name: SAP_ABAP_DEST

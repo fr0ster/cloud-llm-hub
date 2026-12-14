@@ -379,61 +379,6 @@ it('normalizes system URLs without retaining secrets and keeps system routing pa
   expect(session('invalid')).toBeUndefined();
 });
 
-it('separates direct SAP JWT users and ignores the hub bearer and its expiry', async () => {
-  const exp = Math.floor(Date.now() / 1000) + 7200;
-  const connect = (user: string, hub: string) => {
-    const conn = {} as IAbapConnection;
-    bindSystemIdentity(conn, {
-      jwt: token(hub, 1),
-      sapConfig: {
-        url: 'https://direct-jwt',
-        client: '100',
-        authType: 'jwt',
-        jwtToken: token(user, exp),
-      },
-    });
-    return conn;
-  };
-  jest
-    .mocked(getSystemInformation)
-    .mockResolvedValueOnce(systemAnswer({ userName: 'SAP_A' }))
-    .mockResolvedValueOnce(systemAnswer({ userName: 'SAP_B' }));
-  expect(await resolveSystemIdentity(connect('a', 'hub'))).toEqual({
-    responsible: 'SAP_A',
-  });
-  expect(await resolveSystemIdentity(connect('b', 'hub'))).toEqual({
-    responsible: 'SAP_B',
-  });
-  expect(await resolveSystemIdentity(connect('a', 'other-hub'))).toEqual({
-    responsible: 'SAP_A',
-  });
-  expect(getSystemInformation).toHaveBeenCalledTimes(2);
-  expect(
-    systemIdentitySession({
-      jwt: token('hub', 1),
-      sapConfig: {
-        url: 'https://direct-jwt',
-        authType: 'jwt',
-        jwtToken: token('a', exp),
-      },
-    })?.expiresAt,
-  ).toBe(exp * 1000);
-});
-
-it('keys direct basic sessions by uppercase SAP login, ignoring the hub JWT', () => {
-  const session = (username: string, jwt: string) =>
-    systemIdentitySession({
-      jwt,
-      sapConfig: { url: 'https://direct-basic', authType: 'basic', username },
-    });
-  expect(session('alice', token('a'))?.key).toBe(
-    session(' ALICE ', token('b'))?.key,
-  );
-  expect(session('alice', token('a'))?.key).not.toBe(
-    session('bob', token('a'))?.key,
-  );
-});
-
 it('uses destination technical Basic identity when no override is sent', () => {
   const session = (destinationName: string, jwt: string) =>
     systemIdentitySession({
@@ -483,6 +428,9 @@ it.each([
       if (ttl === undefined) delete process.env.SYSTEM_IDENTITY_CACHE_TTL_MS;
       else process.env.SYSTEM_IDENTITY_CACHE_TTL_MS = ttl;
       const session = systemIdentitySession({
+        destinationName: 'SAP_DEV',
+        authenticationType: 'PrincipalPropagation',
+        jwt: jwtToken,
         sapConfig: { url: 'https://sap', authType: 'jwt', jwtToken },
       });
       expect(session?.expiresAt).toBe(
@@ -515,8 +463,6 @@ it('keeps URL and client in every principal row', () => {
       sapConfig: { url: 'https://sap', authType: 'basic' },
     },
     { ...input('routing'), authenticationType: 'OAuth2ClientCredentials' },
-    { sapConfig: input('routing').sapConfig },
-    { sapConfig: { url: 'https://sap', authType: 'basic', username: 'LOGIN' } },
   ];
   for (const row of rows) {
     if (row.sapConfig.connectionType === 'rfc')
@@ -536,6 +482,7 @@ it('keeps URL and client in every principal row', () => {
 it('leaves unsupported and ambiguous credentials uncached', () => {
   const rows: Parameters<typeof systemIdentitySession>[0][] = [
     {
+      destinationName: 'SAP',
       jwt: token('valid-hub'),
       sapConfig: { url: 'https://sap', authType: 'jwt' },
     },
@@ -554,7 +501,6 @@ it('leaves unsupported and ambiguous credentials uncached', () => {
       ...input('missing-forwarded'),
       sapConfig: { url: 'https://sap', authType: 'jwt' },
     },
-    { sapConfig: { url: 'https://sap', authType: 'basic', username: ' ' } },
     {
       ...input('partial'),
       sapConfig: { url: 'https://sap', authType: 'basic', username: 'LOGIN' },

@@ -1,5 +1,5 @@
-# MCP Only — no LLM agent, pure MCP proxy to SAP systems
-# Use case: Connect Cline/Claude Desktop directly to SAP via MCP protocol
+# Destination diagnostics without an LLM provider
+# Use case: Validate destination connectivity before enabling agent execution
 #
 # Usage:
 #   cp docs/deployment/templates/mcp-only.mtaext.template .mtaext
@@ -69,8 +69,6 @@ parameters:
   # LLM_AGENT_SESSION_TTL_MS: ""
   # LLM_AGENT_SESSION_STORE: ""
   # LLM_AGENT_PLAIN_API: ""
-  # LLM_AGENT_PLAIN_MCP: ""
-  # LLM_AGENT_DIRECT_SAP_CONNECTION: ""
 
   # Approuter route host: <subaccount subdomain>-cloud-llm-hub (the approuter
   # takes the xsuaa tenant from it; tools/deploy.sh checks)

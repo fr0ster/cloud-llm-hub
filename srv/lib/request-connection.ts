@@ -25,10 +25,7 @@ import type { SapConfig } from '@mcp-abap-adt/connection';
 import type { IAbapConnection } from '@mcp-abap-adt/interfaces-adt-connection';
 import cds from '@sap/cds';
 import type { Request, Response } from 'express';
-import {
-  createConnection,
-  isDirectConnector,
-} from './../connections/connectionFactory';
+import { createConnection } from '../connections/connectionFactory';
 import { resolveDestinationSapConfig } from './../connections/destinationResolver';
 import {
   destinationRequiresCredentials,
@@ -296,44 +293,33 @@ export async function establishRequestConnection(
  * (releases any edit-lock a mutating tool left open — the "currently
  * editing"/inactive-object symptom), then clears local state.
  *
- * A CloudSdkAbapConnection ends its session with `closeSession()` then
- * `reset()`. A direct connector (`x-sap-url`) has neither: it ends its session
- * with `closeHubSession()`, which waits for an open critical section and then sends
- * the logoff (`disconnect()`) — without it the session, and a lock it kept,
- * would live until SAP's own timeout. Both paths wait for LOCK..UNLOCK, so
- * calling this from a client-abort listener never cuts a write chain.
+ * Closing a destination connection waits for LOCK..UNLOCK so a client abort
+ * lets the write chain finish before logoff.
  *
  * Idempotent and NEVER throws — each step is independently try/catch-guarded,
  * so a throwing `closeSession` does not skip `reset()`, and calling this twice
  * (e.g. once from a `req.on('close')` listener and once from the handler's own
  * `finally`) is always safe. */
-export async function safeStop(connection?: IAbapConnection): Promise<void> {
-  if (connection && isDirectConnector(connection)) {
-    try {
-      // Waits for an open LOCK..UNLOCK section first, then logs off.
-      await connection.closeHubSession();
-    } catch {
-      // Swallow — best-effort teardown must never throw into the caller's finally.
-    }
-    processConnectionClosed(connection);
-    return;
-  }
+export async function safeStop(
+  connection?: IAbapConnection & {
+    close?: () => Promise<void>;
+    closeSession?: () => Promise<void>;
+    reset?: () => void;
+  },
+): Promise<void> {
+  if (!connection) return;
   try {
-    // `close()` (CloudSdkAbapConnection) also stops the connection from ever
-    // opening a session again; a connection without it gets `closeSession()`.
-    const c = connection as
-      | { close?: () => Promise<void>; closeSession?: () => Promise<void> }
-      | undefined;
-    await (c?.close ? c.close() : c?.closeSession?.());
+    // close() also prevents the destination connection from reopening.
+    await (connection.close ? connection.close() : connection.closeSession?.());
   } catch {
     // Swallow — best-effort teardown must never throw into the caller's finally.
   }
   try {
-    (connection as { reset?: () => void } | undefined)?.reset?.();
+    connection.reset?.();
   } catch {
     // Swallow — same reasoning as above.
   }
-  if (connection) processConnectionClosed(connection);
+  processConnectionClosed(connection);
 }
 
 /** Best-effort release of a per-request connection (call in `finally`).

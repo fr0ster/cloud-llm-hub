@@ -17,8 +17,10 @@ jest.mock('../../srv/connections/destinationResolver', () => ({
 }));
 
 const mockProbe = jest.fn();
+const mockCloseSession = jest.fn(async () => {});
 const mockCreateConnection = jest.fn((_opts: Record<string, unknown>) => ({
   probe: mockProbe,
+  closeSession: mockCloseSession,
 }));
 jest.mock('../../srv/connections/connectionFactory', () => ({
   createConnection: (opts: Record<string, unknown>) =>
@@ -109,6 +111,7 @@ describe('runActiveDestinationProbe', () => {
             : sapConfig,
       });
       expect(mockProbe).toHaveBeenCalledTimes(1);
+      expect(mockCloseSession).toHaveBeenCalledTimes(1);
       expect(result.status).toBe('ok');
     },
   );
