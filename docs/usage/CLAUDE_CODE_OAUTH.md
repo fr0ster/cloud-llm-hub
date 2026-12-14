@@ -10,7 +10,7 @@ Steps marked *basic authentication only* apply to the second case. For the agent
 ## Step 1. Access
 
 1. A Claude Code licence.
-2. A hub role collection with the `MCP_Reader` scope, and `MCP_Developer` if you need to change SAP objects. Ask the hub administrator. These are the only scopes for MCP tools; `MCP_Admin` grants administrative endpoints only.
+2. A hub role collection with the `MCP_Reader` scope, and `MCP_Developer` if you need to change SAP objects. Ask the hub administrator. These two scopes open the SAP tools. `MCP_Admin` opens no SAP tool, but it adds administrative MCP features (`session_set_models`, and the `models` and `limits` parameters of `session_open`); hub administrators who hold it add `<xsappname>.MCP_Admin` to `scopes`.
 3. A user in each SAP system behind the destinations (ask SAP Basis): mapped for principal propagation, or with a password for basic authentication.
 
 ## Step 2. Parameters
@@ -151,7 +151,7 @@ If you change `scopes`, use **Re-authenticate**: the stored token carries the ol
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `invalid_scope: … is invalid` at sign-in | `scopes` lists a scope your role collection lacks | remove it (only `MCP_Reader`, `MCP_Developer`), then step 7 |
+| `invalid_scope: … is invalid` at sign-in | `scopes` lists a scope your role collection lacks | keep only the scopes you hold (`MCP_Reader`, `MCP_Developer`, `MCP_Admin`), then step 7 |
 | `invalid_scope: email` | `scope` instead of `scopes` | rename the field |
 | `Bad credentials` after sign-in | no client secret stored, `CLAUDE_CONFIG_DIR` differs from step 4, or (basic authentication) the secret sits under the unexpanded hash | step 4 with the same `CLAUDE_CONFIG_DIR`, including the hash step |
 | `needs authentication` after changing the SAP user or password | the configuration hash changed | the copy at the end of step 4, then step 7 |
