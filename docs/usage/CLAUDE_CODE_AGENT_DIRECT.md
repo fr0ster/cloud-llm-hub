@@ -1,6 +1,6 @@
 # Connecting Claude Code directly to the agent MCP
 
-This guide connects Claude Code straight to the hub's agent MCP endpoint on SAP BTP, without a local proxy. For the agent MCP tools see [CLAUDE_CODE_AGENT.md](./CLAUDE_CODE_AGENT.md); for a connection through a local proxy see [CONNECT_AGENT_VIA_PROXY_ONPREM_DEST.md](./CONNECT_AGENT_VIA_PROXY_ONPREM_DEST.md).
+This guide connects Claude Code straight to the hub's agent MCP endpoint on SAP BTP, without a local proxy. For destinations with principal propagation, where no SAP password is needed, see [CLAUDE_CODE_OAUTH.md](./CLAUDE_CODE_OAUTH.md). For the agent MCP tools see [CLAUDE_CODE_AGENT.md](./CLAUDE_CODE_AGENT.md); for a connection through a local proxy see [CONNECT_AGENT_VIA_PROXY_ONPREM_DEST.md](./CONNECT_AGENT_VIA_PROXY_ONPREM_DEST.md).
 
 Two separate authorizations are involved:
 
