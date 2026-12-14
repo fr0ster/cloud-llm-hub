@@ -15,7 +15,7 @@ User guides for connecting to and using Cloud LLM Hub.
 - [**Connect the agent via proxy (on-prem destination)**](CONNECT_AGENT_VIA_PROXY_ONPREM_DEST.md) — for chat-agent users: Cline/Cursor → `/v1` through the local proxy, on-prem ABAP via BTP destination
 - [**Claude Code Sub-Agent**](CLAUDE_CODE_AGENT.md) — wire Cloud LLM Hub as a named sub-agent in Claude Code (`~/.claude/agents/cloud-llm-hub.md`), with full example
 - [**Claude Code → agent MCP, direct**](CLAUDE_CODE_AGENT_DIRECT.md) — connect Claude Code straight to `/mcp/agent/stream/http` with built-in XSUAA OAuth and `X-SAP-*` headers, no proxy
-- [**Claude Code → agent MCP with OAuth**](CLAUDE_CODE_OAUTH.md) — step-by-step: Claude Code signs in with XSUAA OAuth, SAP access through principal-propagation destinations, no proxy and no SAP password
+- [**Claude Code → agent MCP with OAuth**](CLAUDE_CODE_OAUTH.md) — step-by-step: Claude Code signs in with XSUAA OAuth, no proxy; SAP access through principal propagation or basic authentication from environment variables
 - [**Troubleshooting**](TROUBLESHOOTING.md) — common issues and solutions
 
 ## Quick Links
