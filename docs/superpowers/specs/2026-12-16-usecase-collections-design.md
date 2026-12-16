@@ -61,12 +61,14 @@ For a step with a use case `u`:
 ```
 base    = access(caller) ∩ profile.tools
 direct  = base ∩ (u.tools ∪ infra(u)) − u.scriptOnly
-script  = base ∩ (u.tools ∪ u.scriptOnly)
+script  = base ∩ (u.tools ∪ u.scriptOnly ∪ resources)
 ```
 
-- `infra(u)`: the tools a use case needs to work, added by resolution: `RunScript`, `RunScripts`, `GetScriptRun`, `StopScript`, `ReadResource`, `ListResources` and `FindTools` when `u` names scripts or gathering (the executor's rules call `FindTools` before writing a script, and `RunScript` answers through `GetScriptRun`); the RAG readers always. They are still inside `base`.
+- `infra(u)`: the tools a use case needs to work, added by resolution: `RunScript`, `RunScripts`, `GetScriptRun`, `StopScript`, `ReadResource`, `WriteResource`, `ListResources` and `FindTools` when `u` names scripts or gathering (the executor's rules call `FindTools` before writing a script, and `RunScript` answers through `GetScriptRun`); the RAG readers always. They are still inside `base`.
+- `resources`: `ReadResource`, `WriteResource`, `ListResources`, so a script keeps answers as resources and reads them back as the executor's rules ask. Inside `base` too.
 - `direct` is applied as one more nested profile-tools scope, so `runWithProfileTools` enforces it and `assertToolAllowed` stays the final check.
 - `script` is a sibling of `direct`, not nested in it: the binding keeps `base` and, when a script run starts, enters a profile-tools scope of `script` taken from `base`. Everything a script calls runs inside that scope: the library handlers (`scriptAllowedToolNames` and `assertToolAllowed`), the hub and external tools of the recording client (`srv/lib/recording-mcp-client.ts`), and the run's policy (`runWithScriptPolicy` / `hubScriptTools.admit`). A tool in `script` but not in `direct` is therefore callable from a script and refused directly.
+- Discovery follows the same split: `FindTools` ranks the tools of `script` (so the executor reads the cards of `scriptOnly` tools before writing a script), while a direct call of any of them is still refused by `direct`.
 - Every script the executor starts, by URI or inline, in `RunScript` or in each item of `RunScripts`, calls only tools in `script`. The use case's script list is advice, not a permission: what a script can do is bounded by `script`, whatever its source.
 - `u.scriptOnly` names tools a use case uses only from scripts (the debugger). They must already be in `base`: a use case never grants them. The debugger's tools get an exposition level (`high`, Developer) and a place in the profile policy like any other tool.
 
@@ -189,7 +191,7 @@ Each phase ends with a measurement on the local hub (tokens per model, steps, co
 
 ## Testing
 
-- Unit: record schema; every reference check, including profile, script kind, `gather` ⊂ `scripts`, pattern expansion; refusals of tool writes, `rag_persist` and non-admin global writes; refusal of discarding, disabling or deleting a referenced entry or collection; refusal of a selection that breaks a use case; trust classes; `direct` and `script` never wider than `base`; a `scriptOnly` tool callable from a script and refused directly; an inline script and every `RunScripts` item limited to `script`; a worker that differs from the use case's profile; an unresolved `use_case`; no external or user MCP client for a role other than the executor.
+- Unit: record schema; every reference check, including profile, script kind, `gather` ⊂ `scripts`, pattern expansion; refusals of tool writes, `rag_persist` and non-admin global writes; refusal of discarding, disabling or deleting a referenced entry or collection; refusal of a selection that breaks a use case; trust classes; `direct` and `script` never wider than `base`; a `scriptOnly` tool callable from a script, listed by `FindTools` and refused directly; an inline script and every `RunScripts` item limited to `script`; a worker that differs from the use case's profile; an unresolved `use_case`; no external or user MCP client for a role other than the executor.
 - Integration on the local hub: a use case narrows the executor's candidates and catalogue; gathering writes one record per script; a startup with a broken reference is unhealthy.
 - Live on an on-premise test system: one read-only use case end to end; the debugger use case only after phase 4.
 
