@@ -11,39 +11,41 @@ The executor's tool strategy decides how it works. Today the hub chooses the exe
 
 Per step, `selectStepTools` (`srv/lib/tool-selection.ts`) ranks tools by search. Nothing says "for analysing a short dump, these tools, these scripts, this guide and these hints are the useful ones". Scripts make deterministic data gathering cheap (one call, no model turns), but the model reaches for a script only when something tells it the script exists and fits.
 
-This design adds **use cases**: records in RAG collections that name, for one kind of task, the useful tools, scripts, guides, hints and prompt parts. The executor's tool set follows the chosen use case, always inside the caller's access.
+This design adds **use cases**: records in RAG collections that name, for one kind of task, the useful tools, scripts, guides, hints and prompt parts. The executor's tool set follows the chosen use case, always inside the caller's access and the profile's policy.
 
 ## Goals
 
-- Use cases, guides, hints and prompt parts live in RAG collections, searchable like any other collection, in global, user and session scope.
-- A use-case record references tools, tool classes, scripts, guides, hints and prompt parts **by id**; nothing is copied into it.
-- The executor's tools for a step are the intersection of the caller's access, its profile's `tools` policy and the chosen use case. A use case only narrows.
-- A use case may name **gathering scripts**: deterministic data collection that runs before planning (`RunScripts`), whose results land as session records the planner and analyst read.
-- The library's guides and script library (26.6.0) reach the hub's collections and resources, filtered by the same access decision; the hub's own records override them (the hub owns tool guidance).
-- Every reference is checked when a record is written and again whenever the tool catalogue changes (startup, library upgrade).
+- Use cases, guides and hints live in RAG collections, global and per user, searchable like any other collection.
+- A use-case record references tools, tool classes, scripts, guides, hints and a profile **by stable id**; nothing is copied into it.
+- The tools of a step are the intersection of the caller's access, the profile's `tools` policy and the chosen use case. A use case only narrows, for direct calls and for scripts alike.
+- A use case may name **gathering scripts**: deterministic data collection that runs before planning (`RunScripts`), each script's answer a session record the planner and analyst read.
+- The library's guides and script library (26.6.0) reach the hub's collections and resources under stable ids; the hub's own entries override them (the hub owns tool guidance).
+- Every reference is valid while the use case exists: checked when the use case is written, guarded when a referenced entry changes, and checked again at startup.
 
 ## Non-goals
 
 - A second access decision. Access stays where it is: roles, exposition levels, access restrictions, the per-call check in `assertToolAllowed` (`srv/lib/tool-authorization.ts`).
-- Learning use cases automatically. Writing them goes through the admin or the separate remembering process (see *Write rules*); that process is its own design.
+- Learning use cases automatically. Writing them goes through the admin or the separate remembering process; that process is its own design.
 - Dynamic script parallelism (see *Related work*).
-- Changing tool texts of the library.
+- Changing the library's tool texts.
 
 ## Anti-goals
 
-- A use case that widens a caller's tools.
-- A reference to a tool, script, guide or hint the hub does not serve: it is refused at write, and an existing one turns the record and the hub's health to error.
-- Guide or hint texts pushed into the model's context unasked: the context carries a use case's ids and short descriptions; bodies are read on demand (`rag_read`, `ReadResource`).
+- A use case that widens a caller's tools, directly or from a script.
+- A use case whose reference points at nothing.
+- Guide or hint bodies pushed into the model's context unasked: the context carries a use case's ids and short descriptions; bodies are read on demand (`rag_read`, `ReadResource`).
 
 ## Current state (facts this design builds on)
 
 - **Collections.** `CollectionMeta` (`srv/rag-collections.ts:171-202`) has `scope: global|user|session` and `collectionKind?: knowledge|agents|task-results`. There is no collection-level instruction/information flag; the split exists only for skills (`kind: base|informational|correction`, `srv/lib/filesystem-skill.ts`).
-- **Write rules.** A global collection is written only by an admin (`MCP_Admin`) over REST (`srv/lib/rag-access.ts`). `agents` is REST-only: a tool write gets `TOOL_FORBIDDEN`. User copies of `agents` are made by `copyFrom` (`srv/rag-handler.ts:497-520`) and selected per session (`agentsCollectionId`).
+- **Write rules.** Writing a global collection needs `MCP_Admin` (`canWrite`, `srv/lib/rag-access.ts:87-104`). Only `agents` is additionally REST-only: a tool write gets `TOOL_FORBIDDEN` (`collectionWriteError`, `srv/lib/rag-access.ts:34-77`). A user copy of `agents` is made from the global one by `copyFrom` (`srv/rag-collections.ts:1705-1760`); a session selects one `agents` collection (`agentsCollectionId`, `srv/lib/agent-profile-source.ts:88-128`), which replaces the global one for that session.
 - **Trust.** Classes and defaults in `srv/lib/trust.ts`: system 4.8, correction 4.9, target 4.3, docs 4.2, user 3.5, session 4, global 3. Effective trust = record ?? collection ?? class.
 - **Tool corpus.** Not a collection: the stores `tools-reader` / `tools-writer` (`srv/lib/tool-corpus.ts`), texts built by `baseToolText` and `buildToolDocs` (`srv/agent-manager.ts`), hub overrides in `HUB_DESCRIPTIONS` (`srv/lib/state-tools.ts`).
-- **Scripts.** Resources, not collections: `HubResourceStore` (`srv/lib/hub-resource-store.ts`) keeps user scripts (owner-written) and global scripts (admin-written) in `h_resources`.
-- **Profiles.** `tools` policy `all | read-only | {allow, deny}`; `effectiveProfileTools` (`srv/lib/agent-profile-tools.ts`) intersects catalogue, grants, parent and policy; nested scopes only narrow (`srv/request-session.ts`).
-- **Exchange.** Task results are immutable records of the session collection `task-results` (`srv/lib/task-result-store.ts`); workers read them by reference.
+- **Scripts.** Resources, not collections: `HubResourceStore` (`srv/lib/hub-resource-store.ts`) keeps user scripts and checkpoints (owner-written) and global scripts (admin-written) in `h_resources`. `write` mints a random URI each time; the persisted schema has no logical name, source or description (`srv/lib/resource-persistence.ts:20-40`).
+- **Profiles.** `tools` policy `all | read-only | {allow, deny}`; `effectiveProfileTools` (`srv/lib/agent-profile-tools.ts`) intersects catalogue, grants, parent and policy; nested scopes only narrow (`srv/request-session.ts:83-101`). The script catalogue goes through the same check: `scriptAllowedToolNames` filters by `assertToolAllowed`, which asks `profileToolAllowed` (`srv/lib/raw-handler-registry.ts:55-123`).
+- **Delegation.** `delegate_task` belongs to llm-agent and carries `worker`, `goal`, `model`, `step_id`, `context`; no structured field for anything else.
+- **Exchange.** The task board stores one record per task, its final output, under the task id in the session collection `task-results`; only the session store's own capability writes there (`srv/lib/task-result-store.ts`, `srv/lib/rag-access.ts:50`).
+- **MCP callers.** SAP tools run only in the executor. The user's own MCP servers are bridged to analyst, executor and checker (`srv/lib/user-mcp-bridge.ts:23`).
 
 ## Design
 
@@ -54,13 +56,20 @@ This design adds **use cases**: records in RAG collections that name, for one ki
 | Access | what the caller may run | roles, exposition levels, access restrictions (unchanged) |
 | Use case | which of those tools, scripts and texts fit this task | use-case collections (new) |
 
-The executor's tools for a step:
+For a step with a use case `u`:
 
 ```
-access(caller) ∩ profile.tools ∩ useCase.tools
+base    = access(caller) ∩ profile.tools
+direct  = base ∩ (u.tools ∪ infra(u)) − u.scriptOnly
+script  = base ∩ (u.tools ∪ u.scriptOnly)
 ```
 
-`useCase.tools` is applied as one more nested profile-tools scope, so the existing narrowing (`runWithProfileTools`) enforces it and `assertToolAllowed` stays the final check. Without a chosen use case the step behaves as today.
+- `infra(u)`: the tools a use case needs to work, added by resolution: `RunScript`, `RunScripts`, `ReadResource`, `ListResources` when `u` names scripts or gathering; the RAG readers always. They are still inside `base`.
+- `direct` is applied as one more nested profile-tools scope, so `runWithProfileTools` enforces it and `assertToolAllowed` stays the final check.
+- `script` is the run's script policy (`runWithScriptPolicy` / `hubScriptTools.admit`). Every script the executor starts, by URI or inline, in `RunScript` or in each item of `RunScripts`, calls only tools in `script`. The use case's script list is advice, not a permission: what a script can do is bounded by `script`, whatever its source.
+- `u.scriptOnly` names tools a use case uses only from scripts (the debugger). They must already be in `base`: a use case never grants them. The debugger's tools get an exposition level (`high`, Developer) and a place in the profile policy like any other tool.
+
+Without a use case a step behaves as today.
 
 ### Collection kinds
 
@@ -72,14 +81,19 @@ access(caller) ∩ profile.tools ∩ useCase.tools
 | `guides` | how to do something with given tools | `guides` |
 | `hints` | short advice for one tool or step | `hints` |
 
-Prompt parts stay in the `agents` collection (profiles are prompts); a use case references a profile by name and may add prompt parts as hints. Tools stay in the tool corpus and scripts stay resources: a use case references them by tool name, class name and script URI.
+Prompt parts stay in the `agents` collection (profiles are prompts); a use case references a profile by name. Tools stay in the tool corpus and scripts stay resources.
 
-`usecases`, `guides` and `hints` are **instructions**:
+Rules for the three kinds (as for `agents`):
 
-- `rag_search` without `collections` does not search them (as for `agents` and `task-results`); a caller names them explicitly;
-- `rag_persist` refuses them as target, and no worker tool writes them;
-- they are written over REST only, like `agents`: global by an admin, a user copy by its owner (`copyFrom`, as for `agents`); a session copy does not exist;
-- trust class: global records `system` (4.8), user copies `correction` (4.9), imported library guides `target` (4.3).
+- **Scopes:** a global collection, and per user a copy made from the global one with `copyFrom`. No session copies.
+- **Selection:** a session selects one collection of each kind (`usecasesCollectionId`, `guidesCollectionId`, `hintsCollectionId`, beside `agentsCollectionId`); the selected one replaces the global one for that session. Default: the global one.
+- **Writes:** REST only; a tool write gets `TOOL_FORBIDDEN`. Global needs `MCP_Admin`; a user copy is written by its owner. `rag_persist` refuses them as target.
+- **Search:** `rag_search` without `collections` does not search them, as for `agents` and `task-results`; a caller names them explicitly.
+- **Trust:** global records class `system` (4.8), user copies `correction` (4.9), imported library guides `target` (4.3).
+
+### Stable script identity
+
+The resource store gains, for script resources, a logical `name`, a `source` (`hub`, `user`, `mcp:script-library`) and a `description`. A global script is addressed by name: writing a name that exists replaces the body and keeps the URI. Use cases reference global scripts by name and user scripts by name within the owner's scope; resolution maps a name to its URI, preferring `source: hub` over the library's. A use case never stores a URI.
 
 ### Use-case record
 
@@ -91,87 +105,94 @@ One record per use case. Its text (title + description + when to use) is what `r
   "title": "Analyse a short dump",
   "when": "The user names a runtime error, a dump id or a failing program run.",
   "profile": "executor",
-  "tools": { "classes": ["read", "runtime"], "allow": ["GetDump"], "deny": [] },
-  "scripts": ["mcp-abap://resource/<hex32>"],
-  "gather": [{ "script": "mcp-abap://resource/<hex32>", "args": { "since": "$input.since" } }],
+  "tools": { "classes": ["read"], "allow": ["RuntimeGetDumpById"], "deny": [] },
+  "scripts": ["dump-context"],
+  "gather": [{ "script": "dump-context", "args": { "since": "$input.since" } }],
   "guides": ["dumps-reading"],
   "hints": ["dump-stack-first"],
-  "scriptOnly": ["Debug*"],
+  "scriptOnly": [],
   "requiresSession": true
 }
 ```
 
-- `tools`: classes from `srv/tool-classes.json` plus exact names; `deny` removes. The resolved set is a tool-name set.
-- `scripts`: scripts the executor may run for this use case (listed to it with their descriptions).
-- `gather`: scripts the coordinator asks the executor to run before planning (see *Gathering*). `$input.<name>` takes a value the coordinator extracted from the request; any other value is literal.
-- `guides`, `hints`: ids in the guide and hint collections of the same or a wider scope.
-- `scriptOnly`: tools the use case reaches only from its scripts (the debugger); requires the library's script-only actions and is applied to the script view only.
-- `requiresSession`: the step runs only inside a hub session (always true when `scriptOnly` names debugger tools: one debugging slot per SAP user).
+- `profile`: an enabled worker profile of the selected `agents` collection.
+- `tools`: classes from `srv/tool-classes.json` plus exact tool names; `deny` removes exact names. No patterns.
+- `scripts`: script names the executor is offered for this use case, with their descriptions.
+- `gather`: scripts run before planning; each `script` must be one of `scripts`. `$input.<name>` takes a value the coordinator extracted from the request; any other value is literal.
+- `guides`, `hints`: record ids in the session's selected guide and hint collections.
+- `scriptOnly`: exact tool names, or patterns (`*` as the only wildcard) expanded against the tool catalogue when the record is checked; a pattern that expands to nothing is an error.
+- `requiresSession`: the step runs only inside a hub session; required when `scriptOnly` names debugger tools (one debugging slot per SAP user).
 
 ### Choosing a use case
 
-1. The coordinator searches `usecases` (`rag_search` with the collection named) with the user's request.
-2. It names the chosen use-case id in the delegate brief of each step it gives the executor, or names none.
-3. The hub binds the executor run: it resolves the use case (session copy rules as for `agents`: the session's chosen collection, else global), adds the nested tools scope, filters the step's candidates (`destinationToolCandidateAllowed`) and the catalogue resources (`executorCatalogueResources`) by it, and lists the use case's scripts, guide ids and hint ids in the executor's context.
-4. A brief that names an unknown or unreadable use case fails the step with a named error; it never falls back to "all tools".
+1. The coordinator searches its session's `usecases` collection (`rag_search` with the collection named) with the user's request.
+2. It passes the chosen id in a structured field `use_case` of `delegate_task` (an llm-agent change: the field is carried to the task and to the worker's binding). No `use_case` means no use case.
+3. The hub binds the executor run: it resolves the id in the session's selected collection, applies `direct` and `script`, filters the step's candidates (`destinationToolCandidateAllowed`) and the catalogue resources (`executorCatalogueResources`) by `direct`, and lists the use case's scripts, guide ids and hint ids in the executor's context.
+4. A `use_case` that does not resolve, is disabled or is in error fails the step with a named error; it never falls back to "all tools".
 
-The coordinator's rules for choosing stay in its prompt (no hardcoded routing).
+The coordinator's rules for choosing stay in its prompt (no hardcoded routing). One use case per request or per step is open (see *Open questions*); the field allows both.
 
 ### Gathering
 
 For a use case with `gather`:
 
-1. The coordinator's first step is a gathering step for the executor.
+1. The coordinator's first step is a gathering task for the executor, with the use case.
 2. The executor runs the gathering scripts in one `RunScripts` call.
-3. Each script's answer becomes a record of the session's `task-results` collection, as any task result.
-4. The planner and the analyst read those records by reference; they call no MCP tool (the executor stays the only MCP caller).
+3. The hub writes each script's answer as its own record of the session's `task-results` collection, through the store's own capability: id `<task id>/gather/<index>`, metadata `{ kind: 'gather-result', taskId, useCase, script, index, state }`. The task's own record lists these ids.
+4. Dependent steps get the references as with any task result; the planner and the analyst read them with `rag_read` / `collection_records`.
 
 Gathering scripts are deterministic, so their records can be replayed and compared across runs.
+
+### Who calls MCP
+
+The executor stays the only caller of system tools: SAP tools, external MCP servers and the user's own MCP servers. The hub's own readers (`rag_search`, `rag_read`, `collection_records`, `collections_list`, `ReadResource`, `ListResources`) are not system calls and stay open to every role as today. Phase 2 narrows the user-MCP bridge (`srv/lib/user-mcp-bridge.ts`) from analyst, executor and checker to the executor alone.
 
 ### Library guides and scripts (26.6.0)
 
 - At startup and on every library upgrade the hub reads the library's guides and script library through the library's access decision (`toolAccess`) for the hub's tool set.
-- Guides are written to the global `guides` collection with source `mcp:guides` and trust class `target`; library scripts become global script resources with source `mcp:script-library`.
-- A hub record with the same id wins (trust `system`); the imported one stays for provenance.
+- Guides are written to the global `guides` collection under their library id with source `mcp:guides` and trust class `target`. Scripts are written as global script resources under their library name with `source: mcp:script-library`; re-import keeps names and URIs.
+- A hub entry with the same id or name wins; the imported one stays for provenance.
 - A library guide or script whose tools the hub does not serve is not imported, and the import logs it.
 
-### Reference checks
+### Reference integrity
 
-A record is checked when written and every use case again at startup:
+**On write of a use case,** refused with the missing references named, when any of these fails:
 
-- every tool name exists in the hub's tool catalogue and every class in `srv/tool-classes.json`;
-- every script URI resolves in `HubResourceStore` at the record's scope or wider;
-- every guide and hint id resolves at the record's scope or wider;
-- `scriptOnly` is used only when the library serves script-only actions.
+- `profile` names an enabled worker profile of the global `agents` collection (for a global use case) or of the owner's selected one (for a user copy);
+- every tool name and class exists in the tool catalogue and `srv/tool-classes.json`;
+- every script name resolves to a resource of kind `script` at the record's scope or global; every `gather[].script` is in `scripts`;
+- every guide and hint id resolves in the collection of the same scope or the global one;
+- every `scriptOnly` entry expands to at least one tool, and the library serves script-only actions.
 
-A failed write is refused naming the missing references. A failed startup check sets the record's status to error and the hub's health to unhealthy (one system-wide failure policy); the coordinator does not see a use case in error.
+**On change of a referenced entry:** discarding a script, deleting or disabling a guide or hint record, or disabling a profile that a use case references is refused, naming the use cases. Replacing a script body or a record's text is allowed.
+
+**At startup and after a library upgrade:** every use case is checked again, since the tool catalogue may have changed. A use case that fails gets status error and the hub's health turns unhealthy (one system-wide failure policy); the coordinator does not see a use case in error.
 
 ### Debugger
 
-The hub adds the library's debugger groups to the **script view only**, and only for use cases that name them in `scriptOnly`. The model never sees a debugger tool. A debugging use case requires a hub session; its scripts own the breakpoint and listener cleanup the library asks of a run.
+The hub adds the library's debugger groups with exposition `high`. A use case reaches them only through `scriptOnly`, inside `base`, in a hub session. The model never sees a debugger tool directly. The use case's scripts own the breakpoint and listener cleanup the library asks of a run.
 
 ## Phases
 
-1. **Collections and records:** the three kinds, write rules, trust classes, record schema, reference checks, REST for admin and user copies. Testable without the library upgrade.
-2. **Binding:** the coordinator's use-case id in briefs, the nested tools scope, candidate and catalogue filtering, context listing.
-3. **Gathering:** gathering steps with `RunScripts` (library 26.6.0) and their records.
+1. **Collections and records:** the three kinds, selection fields, write rules, trust classes, record schema, script identity, reference integrity, REST for admin and user copies. Testable without the library upgrade.
+2. **Binding:** `use_case` in `delegate_task` (llm-agent), the `direct` and `script` sets, candidate and catalogue filtering, context listing; the user-MCP bridge to the executor alone.
+3. **Gathering:** gathering tasks with `RunScripts` (library 26.6.0) and per-script records.
 4. **Library imports and debugger:** guides and script library, script-only debugger.
 
 Each phase ends with a measurement on the local hub (tokens per model, steps, correctness) against the same prompts without use cases; a phase stays only if it does not make results worse.
 
 ## Testing
 
-- Unit: record schema, reference checks (missing tool, class, script, guide; wider-scope resolution), write refusals (tool write, `rag_persist`, non-admin global), trust classes, nested scope narrowing (a use case never widens), unknown use case in a brief.
-- Integration on the local hub: a use case narrows the executor's candidates and catalogue; gathering records appear in `task-results`; a startup with a broken reference is unhealthy.
-- Live on E19: one read-only use case end to end; the debugger use case only after phase 4 and only on E19.
+- Unit: record schema; every reference check, including profile, script kind, `gather` ⊂ `scripts`, pattern expansion; refusals of tool writes, `rag_persist` and non-admin global writes; refusal of discarding or disabling a referenced entry; trust classes; `direct` and `script` never wider than `base`; an inline script and every `RunScripts` item limited to `script`; an unresolved `use_case`.
+- Integration on the local hub: a use case narrows the executor's candidates and catalogue; gathering writes one record per script; a startup with a broken reference is unhealthy.
+- Live on an on-premise test system: one read-only use case end to end; the debugger use case only after phase 4.
 
 ## Related work
 
-- **Dynamic script parallelism.** The library takes `scriptRunsParallel` and `parallelCalls` as fixed numbers when the script-run owner is built. Scripts open their SAP sessions through their own connectors, so the hub cannot meter them at connection time. Choosing the numbers from the hub's current state (process memory and CPU, active long sessions, the caller's sessions) needs the library to read them per call from the host. Its own design, after a library change.
+- **Dynamic script parallelism.** In the library's next release the script-run owner takes `scriptRunsParallel` (scripts of one `RunScripts` call) and `parallelCalls` (sessions of one run) as fixed numbers at construction. Each script opens its own SAP connections through the hub's `freshConnection` (`srv/lib/state-tools.ts:245`), so the hub sees every connection made but holds none waiting. Choosing the numbers per call from the hub's current state (process memory and CPU, active long sessions, the caller's sessions) needs the library to read them from the host per call. Its own design, after that library change.
 - [Access restrictions](./2026-12-07-access-restrictions-design.md), [source trust](./2026-11-01-source-trust-design.md), [agent profiles](./2026-10-30-agent-profiles-design.md), [lib 26.5 sessions and resources](./2026-12-06-lib-26.5-sessions-resources-design.md), [unified RAG tools](./2026-10-31-unified-rag-tools-design.md).
 
 ## Open questions
 
 1. Should the coordinator choose one use case per request or one per step?
-2. Does a user copy of `usecases` replace the global collection for the session (as `agents` does) or add to it?
-3. Who writes hints in practice: only the admin, or also the remembering process once it exists?
+2. Who writes hints in practice: only the admin, or also the remembering process once it exists?
