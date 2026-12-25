@@ -156,6 +156,58 @@ test('a successful chat without provider usage counts one request', async () => 
   });
 });
 
+test('a discarded chat response keeps its stop and counts its tokens', async () => {
+  const refused = new LlmError(
+    'Model stopped with refusal (cyber). Response discarded.',
+    'LLM_RESPONSE_ERROR',
+  );
+  refused.providerStop = { reason: 'refusal', refusalCategory: 'cyber' };
+  refused.usage = { promptTokens: 12, completionTokens: 4, totalTokens: 16 };
+  const llm = reliableLlm({
+    model: 'chat-model',
+    chat: async () => ({ ok: false, error: refused }),
+    async *streamChat() {},
+  });
+  const spend = captureTokenUsage();
+  const result = await spend.run(() => llm.chat([]));
+
+  if (result.ok) throw new Error('Expected failure');
+  expect(result.error.code).toBe('LLM_RESPONSE_ERROR');
+  expect(result.error.providerStop).toEqual({
+    reason: 'refusal',
+    refusalCategory: 'cyber',
+  });
+  expect(result.error.usage).toEqual(refused.usage);
+  expect(spend.usage()).toEqual({
+    promptTokens: 12,
+    completionTokens: 4,
+    totalTokens: 16,
+    models: {
+      'chat-model': {
+        promptTokens: 12,
+        completionTokens: 4,
+        totalTokens: 16,
+        requests: 1,
+      },
+    },
+  });
+});
+
+test('a failed chat without usage records no spend', async () => {
+  const llm = reliableLlm({
+    model: 'chat-model',
+    chat: async () => ({ ok: false, error: new LlmError('down', 'HTTP_503') }),
+    async *streamChat() {},
+  });
+  const spend = captureTokenUsage();
+  const result = await spend.run(() => llm.chat([]));
+
+  if (result.ok) throw new Error('Expected failure');
+  expect(result.error.usage).toBeUndefined();
+  expect(result.error.providerStop).toBeUndefined();
+  expect(spend.usage()).toBeUndefined();
+});
+
 test('a usage-free stream keeps its owner when consumed from another async resource', async () => {
   const llm = reliableLlm({
     model: 'stream-model',

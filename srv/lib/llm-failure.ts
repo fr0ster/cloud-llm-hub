@@ -293,6 +293,11 @@ function safeLlmError(error: unknown): LlmError {
     llmFailure(error),
     error instanceof LlmError ? error.code : undefined,
   );
+  // A discarded response (refusal, schema failure) still names its stop and spent tokens.
+  if (error instanceof LlmError) {
+    if (error.providerStop) safe.providerStop = error.providerStop;
+    if (error.usage) safe.usage = error.usage;
+  }
   // Preserve exhausted-policy facts so an outer retry decorator cannot start
   // another six unnamed waits. No raw provider cause is attached to this error.
   const throttled = findThrottled(error);
@@ -318,11 +323,10 @@ export function reliableLlm(inner: ILlm): ILlm {
             try {
               reportWorkerActivity('llm call');
               const result = await target.chat(...args);
-              if (result.ok)
-                reportLlmSpend(
-                  result.value.usage ?? zeroTokenUsage,
-                  target.model ?? 'unknown',
-                );
+              const spent = result.ok
+                ? (result.value.usage ?? zeroTokenUsage)
+                : result.error.usage;
+              if (spent) reportLlmSpend(spent, target.model ?? 'unknown');
               return result.ok
                 ? result
                 : {
