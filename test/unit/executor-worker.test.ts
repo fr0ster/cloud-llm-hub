@@ -202,8 +202,8 @@ describe('buildExecutorWorker', () => {
     { role: 'analyst', limitRole: 'executor', reselect: true },
     { role: 'custom-worker', limitRole: 'executor', reselect: true },
     { role: 'checker', limitRole: 'checker', reselect: true },
-    { role: undefined, limitRole: 'coordinator', reselect: true },
-    { role: undefined, limitRole: 'executor', reselect: true },
+    { role: undefined, limitRole: 'coordinator', reselect: false },
+    { role: undefined, limitRole: 'executor', reselect: false },
   ] as const)(
     'sets tool reselection to $reselect for role=$role, limitRole=$limitRole',
     async ({ role, limitRole, reselect }) => {
