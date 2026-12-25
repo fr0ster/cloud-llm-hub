@@ -18,6 +18,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
+- Agents built without a profile (the coordinator's controller and the warm executor builder) no longer reselect tools between iterations, like the executor; profiles other than the executor still do.
+
 - Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.5.9: FindTools publishes structured answer schemas, scripts read structuredContent, and direct model tool messages retain the legacy content.
 
 - Upgrade @mcp-abap-adt/lib to 26.5.8: WriteScript is a read-only hub state tool that saves a reusable QuickJS script in the session resource store; call RunScript with its script_uri and args for each run.

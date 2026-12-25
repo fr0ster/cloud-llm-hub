@@ -3538,8 +3538,9 @@ function destinationToolCandidateAllowed(
 const SESSION_HISTORY_GUIDANCE =
   "Relevant History is a selection of this session's turns by relevance and recency, shown oldest first with times. When statements in it conflict, the newer one takes priority. For questions about the whole conversation (what was asked first, everything we did, or a summary), read the full history in order using session_history_read, following next until absent.";
 
+/** Profiles other than the executor reselect; calls without a profile keep their set. */
 function shouldReselectTools(role?: string): boolean {
-  return role !== 'executor';
+  return role !== undefined && role !== 'executor';
 }
 
 /**
@@ -3606,7 +3607,7 @@ export async function configureDestinationAgentBuilder(
         config.agent.historyRecencyWindow,
       ),
       refreshToolsPerIteration: false,
-      // Only the executor profile uses FindTools instead of reselection.
+      // The executor uses FindTools instead of reselection; calls without a profile keep their set.
       toolReselectPerIteration: shouldReselectTools(opts?.role),
       ragQueryK: config.agent.ragQueryK,
       // Disable classifier — all input treated as action. Ensures tool search always runs.
