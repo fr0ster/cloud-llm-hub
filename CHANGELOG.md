@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Fixed
 
-- Claude Opus 5.6 and Sonnet 5.6 work as hub models (@mcp-abap-adt/anthropic-llm 31.2.3, sap-aicore-llm 31.3.3, llm-agent 35.8.1, llm-agent-libs 38.3.3): `LLM_AGENT_REASONING_EFFORT` and the per-role efforts reach the model as `output_config.effort`, an effort the model does not support fails the call with `INVALID_REASONING_EFFORT`, temperature and top_p are no longer sent to models that reject them, and reasoning tokens are reported in usage. A `refusal` or `schema_enforcement_failed` stop now fails the call with `LLM_RESPONSE_ERROR` instead of reading as an empty answer, keeps its token usage, and runs no tool calls from that response.
+- Claude Opus 5.6 and Sonnet 5.6 work as hub models on the direct Anthropic provider (@mcp-abap-adt/anthropic-llm 31.2.3, sap-aicore-llm 31.3.3, llm-agent 35.8.1, llm-agent-libs 38.3.3): `LLM_AGENT_REASONING_EFFORT` and the per-role efforts reach the model as `output_config.effort`, an effort the model does not support fails the call with `INVALID_REASONING_EFFORT`, and temperature and top_p are no longer sent to models that reject them. A `refusal` or `schema_enforcement_failed` stop now fails the call with `LLM_RESPONSE_ERROR` instead of reading as an empty answer and runs no tool calls from that response; the hub keeps the stop reason on the error and counts the call's tokens in the request's usage. On `sap-aicore-foundation` the 5.6 models still need a documented output limit in `srv/lib/model-capabilities.ts`; the response usage does not yet carry reasoning tokens.
 
 ### Added
 
