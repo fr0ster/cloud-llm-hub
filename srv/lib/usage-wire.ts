@@ -12,6 +12,7 @@ interface WireModelTokens {
   requests: number;
   cached_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  reasoning_tokens?: number;
 }
 export interface WireTokens {
   prompt_tokens?: number;
@@ -19,6 +20,8 @@ export interface WireTokens {
   total_tokens?: number;
   prompt_tokens_details?: { cached_tokens: number };
   cache_creation_input_tokens?: number;
+  /** Reasoning tokens, already included in completion_tokens. */
+  completion_tokens_details?: { reasoning_tokens: number };
   models?: Record<string, WireModelTokens>;
 }
 export type WireAgentUsage = WireTokens & { duration_ms?: number };
@@ -73,6 +76,13 @@ export function tokenUsageToWire(
           ...(selected.cacheCreationInputTokens !== undefined
             ? { cache_creation_input_tokens: selected.cacheCreationInputTokens }
             : {}),
+          ...(selected.reasoningTokens !== undefined
+            ? {
+                completion_tokens_details: {
+                  reasoning_tokens: selected.reasoningTokens,
+                },
+              }
+            : {}),
         }
       : {}),
     ...(usage.models
@@ -93,6 +103,9 @@ export function tokenUsageToWire(
                       cache_creation_input_tokens:
                         model.cacheCreationInputTokens,
                     }
+                  : {}),
+                ...(model.reasoningTokens !== undefined
+                  ? { reasoning_tokens: model.reasoningTokens }
                   : {}),
               },
             ]),

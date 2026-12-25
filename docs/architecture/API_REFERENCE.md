@@ -175,9 +175,9 @@ The response `model` field identifies the serving coordinator model, including s
 
 **Response token usage**
 
-- `usage.models` maps model names to `prompt_tokens`, `completion_tokens`, `total_tokens` and `requests`. When known, entries include `cached_input_tokens` and `cache_creation_input_tokens`, including reported zeroes. Embedding calls have their own model entry with zero completion tokens. Providers may omit token counts.
-- OpenAI's top-level `prompt_tokens`, `completion_tokens`, `total_tokens` and `prompt_tokens_details.cached_tokens` describe the serving model. The final streaming usage chunk has `choices: []` and precedes `[DONE]`.
-- For `POST /v1/messages`, top-level `usage.input_tokens` describes uncached input on the serving model. `cache_read_input_tokens` and `cache_creation_input_tokens` account for reads and writes separately when known. `output_tokens` describes output. Streams include counts known at `message_start` and cumulative counts at `message_delta`. The `models` breakdown uses the same fields as OpenAI.
+- `usage.models` maps model names to `prompt_tokens`, `completion_tokens`, `total_tokens` and `requests`. When known, entries include `cached_input_tokens`, `cache_creation_input_tokens` and `reasoning_tokens`, including reported zeroes. Reasoning tokens are part of `completion_tokens`. Embedding calls have their own model entry with zero completion tokens. Providers may omit token counts.
+- OpenAI's top-level `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens` describe the serving model. The final streaming usage chunk has `choices: []` and precedes `[DONE]`.
+- For `POST /v1/messages`, top-level `usage.input_tokens` describes uncached input on the serving model. `cache_read_input_tokens` and `cache_creation_input_tokens` account for reads and writes separately when known. `output_tokens` describes output; `output_tokens_details.thinking_tokens` is the part of it the model spent reasoning, when known. Streams include counts known at `message_start` and cumulative counts at `message_delta`. The `models` breakdown uses the same fields as OpenAI.
 - Dialogue responses include `usage.x_hub` with durations in milliseconds and usage for the planner and each delivered subagent result. Each model's counts are independent.
 
 ---

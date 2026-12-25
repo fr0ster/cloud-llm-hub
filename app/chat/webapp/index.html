@@ -648,9 +648,11 @@
             const counts = counters => {
                 const cacheRead = counters.cached_input_tokens ?? counters.cachedInputTokens ?? counters.prompt_tokens_details?.cached_tokens;
                 const cacheWrite = counters.cache_creation_input_tokens ?? counters.cacheCreationInputTokens;
+                const reasoning = counters.reasoning_tokens ?? counters.reasoningTokens ?? counters.completion_tokens_details?.reasoning_tokens;
                 return `in: ${counters.prompt_tokens ?? counters.promptTokens ?? 0} / out: ${counters.completion_tokens ?? counters.completionTokens ?? 0}`
                     + (cacheRead === undefined ? '' : ` / cache read: ${cacheRead}`)
-                    + (cacheWrite === undefined ? '' : ` / cache write: ${cacheWrite}`);
+                    + (cacheWrite === undefined ? '' : ` / cache write: ${cacheWrite}`)
+                    + (reasoning === undefined ? '' : ` / reasoning: ${reasoning}`);
             };
             const models = Object.entries(usage.models || {});
             if (models.length) return models.map(([model, counters]) => `${model} (${counts(counters)})`).join(' | ');

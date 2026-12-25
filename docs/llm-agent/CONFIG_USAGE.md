@@ -139,7 +139,7 @@ Prompt caching is on or off; it is on by default. `LLM_AGENT_PROMPT_CACHING=on|o
 | `LLM_AGENT_CHECKER_PROMPT_CACHING` | Inherit global | Checkers |
 | `LLM_AGENT_CLASSIFIER_PROMPT_CACHING` | Inherit global | Classifier and helper clients, including query analysis and translation |
 
-Usage records keep cache reads (`cachedInputTokens`) and cache writes (`cacheCreationInputTokens`) per model. Context capture stores the cache reads in `cached_tokens`.
+Usage records keep cache reads (`cachedInputTokens`), cache writes (`cacheCreationInputTokens`) and reasoning tokens (`reasoningTokens`, part of the completion tokens) per model. Context capture stores the cache reads in `cached_tokens`.
 
 Set reasoning effort globally or per role. Empty or unset role values inherit the global value. If both are empty or unset, the model uses its default. The hub validates values against llm-agent's `REASONING_EFFORTS` at startup and passes the configured value to the provider. The provider and model determine which levels they support.
 
