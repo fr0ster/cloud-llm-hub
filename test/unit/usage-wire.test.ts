@@ -1,8 +1,11 @@
 import type { TokenUsage } from '@mcp-abap-adt/llm-agent';
 import { anthropicUsageToWire } from '../../srv/lib/anthropic-usage';
+import { mergeUsageSnapshot } from '../../srv/lib/llm-failure';
 import {
   dialogueUsageToWire,
+  openAiUsageToWire,
   sumPlannerUsage,
+  timedUsageToWire,
   tokenUsageToWire,
 } from '../../srv/lib/usage-wire';
 
@@ -66,6 +69,76 @@ it('preserves already uncached Anthropic input from split counters', () => {
     cache_read_input_tokens: 1527,
     cache_creation_input_tokens: 2,
   });
+});
+
+const reasoning: TokenUsage = {
+  promptTokens: 30,
+  completionTokens: 20,
+  totalTokens: 50,
+  reasoningTokens: 12,
+  models: {
+    m: {
+      promptTokens: 30,
+      completionTokens: 20,
+      totalTokens: 50,
+      reasoningTokens: 12,
+      requests: 1,
+    },
+  },
+};
+it('carries reasoning tokens on the OpenAI, MCP and model fields', () => {
+  const models = {
+    m: {
+      prompt_tokens: 30,
+      completion_tokens: 20,
+      total_tokens: 50,
+      reasoning_tokens: 12,
+      requests: 1,
+    },
+  };
+  expect(openAiUsageToWire(reasoning, 'm')).toEqual({
+    prompt_tokens: 30,
+    completion_tokens: 20,
+    total_tokens: 50,
+    completion_tokens_details: { reasoning_tokens: 12 },
+    models,
+  });
+  expect(timedUsageToWire(reasoning, 7)).toEqual({
+    prompt_tokens: 30,
+    completion_tokens: 20,
+    total_tokens: 50,
+    completion_tokens_details: { reasoning_tokens: 12 },
+    models,
+    duration_ms: 7,
+  });
+});
+
+it('carries reasoning tokens as Anthropic thinking tokens', () => {
+  expect(anthropicUsageToWire(reasoning, 'm')).toMatchObject({
+    input_tokens: 30,
+    output_tokens: 20,
+    output_tokens_details: { thinking_tokens: 12 },
+  });
+  expect(anthropicUsageToWire(usage, 'm')).not.toHaveProperty(
+    'output_tokens_details',
+  );
+});
+
+it('keeps the larger reasoning count of two snapshots of one call', () => {
+  const earlier = { promptTokens: 30, completionTokens: 5, totalTokens: 35 };
+  expect(
+    mergeUsageSnapshot(earlier, { ...earlier, reasoningTokens: 4 })
+      .reasoningTokens,
+  ).toBe(4);
+  expect(
+    mergeUsageSnapshot(
+      { ...earlier, completionTokens: 20, reasoningTokens: 12 },
+      { ...earlier, reasoningTokens: 4 },
+    ).reasoningTokens,
+  ).toBe(12);
+  expect(mergeUsageSnapshot(earlier, earlier)).not.toHaveProperty(
+    'reasoningTokens',
+  );
 });
 
 it('reports separate model entries and puts only the serving model in compatibility fields', () => {

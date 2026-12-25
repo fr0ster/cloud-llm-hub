@@ -6,6 +6,7 @@ export function anthropicUsageToWire(usage: TokenUsage, model: string) {
   const wire = responseUsageToWire(usage, model);
   const cached = wire?.prompt_tokens_details?.cached_tokens;
   const created = wire?.cache_creation_input_tokens;
+  const thinking = wire?.completion_tokens_details?.reasoning_tokens;
   const prompt = wire?.prompt_tokens ?? 0;
   const cache = (cached ?? 0) + (created ?? 0);
   return {
@@ -15,6 +16,9 @@ export function anthropicUsageToWire(usage: TokenUsage, model: string) {
     output_tokens: wire?.completion_tokens ?? 0,
     ...(cached !== undefined ? { cache_read_input_tokens: cached } : {}),
     ...(created !== undefined ? { cache_creation_input_tokens: created } : {}),
+    ...(thinking !== undefined
+      ? { output_tokens_details: { thinking_tokens: thinking } }
+      : {}),
     ...(wire?.models ? { models: wire.models } : {}),
     ...(wire?.x_hub ? { x_hub: wire.x_hub } : {}),
   };

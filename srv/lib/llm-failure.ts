@@ -468,9 +468,14 @@ export function mergeUsageSnapshot(
     previous.completionTokens,
     next.completionTokens,
   );
+  const reasoningTokens =
+    previous.reasoningTokens === undefined && next.reasoningTokens === undefined
+      ? undefined
+      : Math.max(previous.reasoningTokens ?? 0, next.reasoningTokens ?? 0);
   return {
     ...previous,
     ...next,
+    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
     cachedInputTokens: input.cachedInputTokens,
     cacheCreationInputTokens: input.cacheCreationInputTokens,
     promptTokens: input.promptTokens,
