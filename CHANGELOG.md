@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude Opus 5.6 and Sonnet 5.6 work as hub models (@mcp-abap-adt/anthropic-llm 31.2.3, sap-aicore-llm 31.3.3, llm-agent 35.8.1, llm-agent-libs 38.3.3): `LLM_AGENT_REASONING_EFFORT` and the per-role efforts reach the model as `output_config.effort`, an effort the model does not support fails the call with `INVALID_REASONING_EFFORT`, temperature and top_p are no longer sent to models that reject them, and reasoning tokens are reported in usage. A `refusal` or `schema_enforcement_failed` stop now fails the call with `LLM_RESPONSE_ERROR` instead of reading as an empty answer, keeps its token usage, and runs no tool calls from that response.
+
 ### Added
 
 - Configurable per-subtask reader and writer retrieval depths: `LLM_AGENT_SUBTASK_K_READER` (2) and `LLM_AGENT_SUBTASK_K_WRITER` (1).
