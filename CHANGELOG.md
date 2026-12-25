@@ -18,14 +18,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
-- Agents built without a profile (the coordinator's controller and the warm executor builder) no longer reselect tools between iterations, like the executor; profiles other than the executor still do.
+- Agents built without a profile (the coordinator's controller and the warm executor builder) are configured without tool reselection, like the executor. Neither runs a tool loop of its own today (the controller skips it while a coordinator is active, and executor runs rebuild with their profile), so behavior is unchanged; a future no-profile caller no longer reselects by default. Profiles other than the executor still reselect.
 
 - Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.5.9: FindTools publishes structured answer schemas, scripts read structuredContent, and direct model tool messages retain the legacy content.
 
 - Upgrade @mcp-abap-adt/lib to 26.5.8: WriteScript is a read-only hub state tool that saves a reusable QuickJS script in the session resource store; call RunScript with its script_uri and args for each run.
 
 - Tool search retrieves and merges tools per ordered SAP action subtask identified by the single step analysis call; skills still use the whole translated step.
-- Worker tool reselection between iterations is disabled; FindTools handles explicit recovery. Coordinator behavior is unchanged.
+- Executor tool reselection between iterations is disabled; FindTools handles explicit recovery. Other worker profiles and the coordinator are unchanged.
 
 - The executor always has the permitted script and resource tools, independently of retrieval relevance.
 - The executor defaults to working through scripts, reuses saved scripts and passes intermediate data through session resources instead of the model context.
