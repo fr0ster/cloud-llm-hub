@@ -43,7 +43,7 @@
     "@sap/hana-client": "^2.30.27",
     "@sap/xsenv": "^6.2.2",
     "@sap/xssec": "^4.15.0",
-    "axios": "^1.21.1",
+    "axios": "^1.23.0",
     "dotenv": "^18.0.5",
     "express": "^5.2.1",
     "fast-xml-parser": "^5.12.1",
