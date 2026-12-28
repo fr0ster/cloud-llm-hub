@@ -15,7 +15,7 @@
     "@mcp-abap-adt/lib": "^26.5.14",
     "@mcp-abap-adt/llm-agent": "^35.8.1",
     "@mcp-abap-adt/llm-agent-libs": "^38.3.3",
-    "@mcp-abap-adt/llm-agent-mcp": "^30.10.9",
+    "@mcp-abap-adt/llm-agent-mcp": "^30.10.10",
     "@mcp-abap-adt/llm-agent-rag": "^31.1.0",
     "@mcp-abap-adt/llm-agent-server-libs": "^34.4.1",
     "@mcp-abap-adt/llm-signals": "^1.0.6",
