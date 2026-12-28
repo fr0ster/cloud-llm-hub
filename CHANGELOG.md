@@ -20,6 +20,8 @@ All notable changes to this project will be documented in this file. The format 
 
 - Agents built without a profile (the coordinator's controller and the warm executor builder) are configured without tool reselection, like the executor. Neither runs a tool loop of its own today (the controller skips it while a coordinator is active, and executor runs rebuild with their profile), so behavior is unchanged; a future no-profile caller no longer reselects by default. Profiles other than the executor still reselect.
 
+- Upgrade @mcp-abap-adt/llm-agent-mcp to 30.10.10: its `McpClientAdapter` drops a cached tool list when the server sends `notifications/tools/list_changed`. Hub behavior is unchanged: the SAP MCP connection is in-process (no notifications), and external MCP servers already get a fresh adapter for every tool listing.
+
 - Upgrade @mcp-abap-adt/lib and @mcp-abap-adt/script-runs to 26.5.9: FindTools publishes structured answer schemas, scripts read structuredContent, and direct model tool messages retain the legacy content.
 
 - Upgrade @mcp-abap-adt/lib to 26.5.8: WriteScript is a read-only hub state tool that saves a reusable QuickJS script in the session resource store; call RunScript with its script_uri and args for each run.
